@@ -1,0 +1,67 @@
+{
+  "source": "https://github.com/Mzee04/molt/blob/main/runs/real-20261229.json",
+  "sha256": "022f1ce2818d9a7ed3eb801b9cdba3c5339b9edfe22caf7f627cc3509bf4fc20",
+  "provenance": {
+    "mode": "live",
+    "recorded_at": "2026-12-29T19:19:52Z",
+    "molt_version": "0.1.0",
+    "python": "3.13.5",
+    "student": "gemma-4-26b-a4b-it",
+    "teacher": "qwen3.5-397b",
+    "adaption_runs": [
+      {
+        "run_id": "34b03471-9498-416e-96f1-2345ada3d6ef",
+        "dataset_id": "ddb636b4-f868-46c6-9910-5d0f561201e3"
+      }
+    ],
+    "note": "First live Molt run"
+  },
+  "incumbent": "gemma-4-26b-a4b-it",
+  "candidate": "molt",
+  "decision": "reject",
+  "heldout": {
+    "n": 94,
+    "incumbent_pass": 57,
+    "candidate_pass": 25,
+    "b": 12,
+    "c": 44,
+    "p_value": 2.0876568218419767e-05
+  },
+  "unseen": {
+    "n": 45,
+    "incumbent_pass": 45,
+    "candidate_pass": 40,
+    "b": 0,
+    "c": 5,
+    "p_value": 0.0625
+  },
+  "unseen_families": [
+    {
+      "family": "distinct_products",
+      "split": "unseen",
+      "unseen": true,
+      "n": 40,
+      "incumbent_pass": 40,
+      "candidate_pass": 40,
+      "incumbent_rate": 1.0,
+      "candidate_rate": 1.0,
+      "delta": 0.0,
+      "b": 0,
+      "c": 0
+    },
+    {
+      "family": "busiest_weekday",
+      "split": "unseen",
+      "unseen": true,
+      "n": 5,
+      "incumbent_pass": 5,
+      "candidate_pass": 0,
+      "incumbent_rate": 1.0,
+      "candidate_rate": 0.0,
+      "delta": -1.0,
+      "b": 0,
+      "c": 5
+    }
+  ],
+  "note": "Held-out rows are copied from last_report.per_case. The run file does not store never-trained per-case rows; those families are recorded only as per_family aggregates. The aggregates uniquely determine every never-trained case: distinct_products 40/40 vs 40/40 (every case passed for both models) and busiest_weekday 5/5 vs 0/5 (current passed every case, candidate failed every case)."
+}
