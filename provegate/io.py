@@ -1,0 +1,187 @@
+"""Pandas-free loaders for per-case gate results."""
+
+from __future__ import annotations
+
+import csv
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Iterable, Mapping, Sequence
+
+from .types import CaseResult
+
+_TRUE = {"1", "true", "t", "yes", "y", "pass", "passed", "ok", "success"}
+_FALSE = {"0", "false", "f", "no", "n", "fail", "failed", "failure"}
+
+_CASE_KEYS = ("case_id", "case", "id")
+_FAMILY_KEYS = ("family",)
+_CURRENT_KEYS = ("current_passed", "current", "incumbent_passed", "incumbent")
+_CANDIDATE_KEYS = ("candidate_passed", "candidate")
+_SPLIT_KEYS = ("split",)
+_UNSEEN_KEYS = ("unseen", "never_trained")
+
+
+class ResultsError(ValueError):
+    """Raised when a results file or record cannot be read."""
+
+
+@dataclass
+class ResultsBundle:
+    cases: list[CaseResult]
+    never_trained_families: list[str] = field(default_factory=list)
+    current_name: str = "current"
+    candidate_name: str = "candidate"
+
+
+def parse_bool(value: Any, *, field: str) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and value in (0, 1) and not isinstance(value, bool):
+        return bool(value)
+    if isinstance(value, float) and value in (0.0, 1.0):
+        return bool(value)
+    if isinstance(value, str):
+        key = value.strip().lower()
+        if key in _TRUE:
+            return True
+        if key in _FALSE:
+            return False
+    raise ResultsError(f"{field} must be a pass/fail value, got {value!r}")
+
+
+def _first(record: Mapping[str, Any], keys: Sequence[str]) -> Any:
+    for key in keys:
+        if key in record and record[key] is not None and record[key] != "":
+            return record[key]
+    return None
+
+
+def _parse_split(record: Mapping[str, Any]) -> str | None:
+    raw = _first(record, _SPLIT_KEYS)
+    if raw is not None:
+        split = str(raw).strip().lower()
+        if split in {"heldout", "held-out", "held_out", "exam"}:
+            return "heldout"
+        if split in {"unseen", "never_trained", "never-trained", "nevertrained"}:
+            return "unseen"
+        raise ResultsError(f"split must be heldout or unseen, got {raw!r}")
+    flag = _first(record, _UNSEEN_KEYS)
+    if flag is None:
+        return None
+    return "unseen" if parse_bool(flag, field="unseen") else "heldout"
+
+
+def parse_case(record: Mapping[str, Any] | CaseResult, *, index: int | None = None) -> CaseResult:
+    if isinstance(record, CaseResult):
+        return record
+    if not isinstance(record, Mapping):
+        where = f" at index {index}" if index is not None else ""
+        raise ResultsError(f"each result must be a mapping{where}")
+    case_id = _first(record, _CASE_KEYS)
+    family = _first(record, _FAMILY_KEYS)
+    current = _first(record, _CURRENT_KEYS)
+    candidate = _first(record, _CANDIDATE_KEYS)
+    where = f" for case {case_id!r}" if case_id is not None else (
+        f" at index {index}" if index is not None else ""
+    )
+    if case_id is None:
+        raise ResultsError(f"missing case id{where}")
+    if family is None:
+        raise ResultsError(f"missing family{where}")
+    if current is None:
+        raise ResultsError(f"missing current pass/fail{where}")
+    if candidate is None:
+        raise ResultsError(f"missing candidate pass/fail{where}")
+    return CaseResult(
+        case_id=str(case_id),
+        family=str(family),
+        current_passed=parse_bool(current, field=f"current_passed{where}"),
+        candidate_passed=parse_bool(candidate, field=f"candidate_passed{where}"),
+        split=_parse_split(record),
+    )
+
+
+def parse_cases(records: Iterable[Mapping[str, Any] | CaseResult]) -> list[CaseResult]:
+    cases = [parse_case(record, index=i) for i, record in enumerate(records)]
+    seen: set[str] = set()
+    for case in cases:
+        if case.case_id in seen:
+            raise ResultsError(f"duplicate case id {case.case_id!r}")
+        seen.add(case.case_id)
+    return cases
+
+
+def _bundle_from_obj(obj: Any) -> ResultsBundle:
+    if isinstance(obj, list):
+        return ResultsBundle(cases=parse_cases(obj))
+    if isinstance(obj, dict):
+        records = obj.get("cases", obj.get("results", obj.get("per_case")))
+        if records is None:
+            raise ResultsError("JSON object must contain a cases, results, or per_case list")
+        families = obj.get("never_trained_families") or obj.get("unseen_families") or []
+        if isinstance(families, str):
+            families = [part.strip() for part in families.split(",") if part.strip()]
+        return ResultsBundle(
+            cases=parse_cases(records),
+            never_trained_families=[str(f) for f in families],
+            current_name=str(obj.get("current_name") or obj.get("incumbent") or "current"),
+            candidate_name=str(obj.get("candidate_name") or obj.get("candidate") or "candidate"),
+        )
+    raise ResultsError("JSON results must be a list or an object with a cases list")
+
+
+def load_json(path: str | Path) -> ResultsBundle:
+    text = Path(path).read_text(encoding="utf-8")
+    try:
+        obj = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ResultsError(f"invalid JSON in {path}: {exc}") from exc
+    return _bundle_from_obj(obj)
+
+
+def load_jsonl(path: str | Path) -> ResultsBundle:
+    cases: list[Any] = []
+    with Path(path).open(encoding="utf-8") as handle:
+        for lineno, line in enumerate(handle, 1):
+            stripped = line.strip()
+            if not stripped:
+                continue
+            try:
+                cases.append(json.loads(stripped))
+            except json.JSONDecodeError as exc:
+                raise ResultsError(f"invalid JSONL at {path}:{lineno}: {exc}") from exc
+    return ResultsBundle(cases=parse_cases(cases))
+
+
+def load_csv(path: str | Path) -> ResultsBundle:
+    with Path(path).open(encoding="utf-8", newline="") as handle:
+        reader = csv.DictReader(handle)
+        if not reader.fieldnames:
+            raise ResultsError(f"CSV {path} has no header row")
+        rows = list(reader)
+    return ResultsBundle(cases=parse_cases(rows))
+
+
+def load_results(path: str | Path) -> ResultsBundle:
+    """Load per-case results from JSON, JSONL, or CSV."""
+    p = Path(path)
+    suffix = p.suffix.lower()
+    if suffix == ".jsonl":
+        return load_jsonl(p)
+    if suffix == ".json":
+        return load_json(p)
+    if suffix == ".csv":
+        return load_csv(p)
+    # Sniff: JSONL if the first non-empty line is an object and the file is not one JSON value.
+    text = p.read_text(encoding="utf-8")
+    stripped = text.lstrip()
+    if stripped.startswith("["):
+        return _bundle_from_obj(json.loads(text))
+    if stripped.startswith("{"):
+        try:
+            return _bundle_from_obj(json.loads(text))
+        except json.JSONDecodeError:
+            return load_jsonl(p)
+    if "," in (stripped.splitlines()[0] if stripped else ""):
+        return load_csv(p)
+    raise ResultsError(f"cannot tell whether {path} is JSON, JSONL, or CSV")
