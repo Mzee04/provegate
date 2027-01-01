@@ -12,7 +12,9 @@ class RollbackMonitor:
     H0 is the worst failure rate the gate's 95% Wilson interval still allows
     for the candidate on the held-out set. H1 is `slack` worse than that.
     Crossing the SPRT upper bound means the live failure rate has climbed
-    past what the gate promised.
+    past what the gate promised. Each time the test accepts H0 and restarts,
+    the next look spends a smaller share of alpha, so watching for thousands
+    of requests does not inflate the false-rollback rate.
     """
 
     def __init__(

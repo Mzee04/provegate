@@ -2,23 +2,23 @@
 
 from __future__ import annotations
 
-from .types import Decision, FamilyStats, PairedStats, threshold_str
+from .types import Decision, FamilyStats, PairedStats, format_p_value, threshold_str
 
 
 def _ci(bounds: tuple[float, float]) -> str:
-    return f"[{bounds[0]!r}, {bounds[1]!r}]"
+    return f"[{bounds[0]:.3f}, {bounds[1]:.3f}]"
 
 
 def _paired_block(title: str, stats: PairedStats) -> list[str]:
     return [
         f"## {title}",
         "",
-        f"- Cases: {stats.n}",
+        f"- Cases: {stats.n}" + (f" ({stats.errored} errored)" if stats.errored else ""),
         f"- Current passed: {stats.current_pass}/{stats.n}",
         f"- Candidate passed: {stats.candidate_pass}/{stats.n}",
         f"- Gain: {stats.candidate_pass}/{stats.n} - {stats.current_pass}/{stats.n} = {stats.gain_exact}",
         f"- Disagreements: {stats.disagreements} (candidate wins {stats.wins}, current wins {stats.losses})",
-        f"- McNemar exact two-sided p: {stats.p_exact} ({stats.p_value!r})",
+        f"- McNemar exact two-sided p = {format_p_value(stats.p_value)}",
         f"- Current Wilson 95% interval: {_ci(stats.current_ci)}",
         f"- Candidate Wilson 95% interval: {_ci(stats.candidate_ci)}",
         "",
@@ -47,7 +47,8 @@ def render_report(decision: Decision) -> str:
         "",
         f"Current: `{decision.current_name}`  ",
         f"Candidate: `{decision.candidate_name}`  ",
-        f"Cases: {decision.n_cases}",
+        f"Cases: {decision.n_cases}"
+        + (f" ({decision.n_errored} errored)" if decision.n_errored else ""),
         "",
         "## Reasons",
         "",
@@ -125,13 +126,16 @@ def render_report(decision: Decision) -> str:
         f"- McNemar alpha: {threshold_str(rules.alpha_fraction())}",
         f"- Minimum held-out gain: {threshold_str(rules.min_gain_fraction())}",
         f"- Never-trained drop limit: {threshold_str(rules.unseen_margin_fraction())}",
+        f"- Never-trained noise allowance: {rules.unseen_noise_cases} cases",
         f"- Per-family drop limit: {threshold_str(rules.family_margin_fraction())}",
+        f"- Minimum family size for a veto: {rules.min_family_size}",
+        f"- Maximum errored share: {threshold_str(rules.max_error_rate_fraction())}",
         f"- Alpha looks: {rules.max_looks}",
     ])
     if decision.attempt is not None:
         lines.append(f"- Attempt: {decision.attempt}")
     if decision.alpha_used is not None:
-        lines.append(f"- Alpha used: {decision.alpha_used!r}")
+        lines.append(f"- Alpha used: {format_p_value(decision.alpha_used)}")
     if decision.exam_id:
         lines.append(f"- Exam id: {decision.exam_id}")
     lines.append("")

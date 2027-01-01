@@ -293,4 +293,4 @@ def test_cli_family_margin_and_json_include_diagnostics(tmp_path, capsys):
     assert code == 0
     assert payload["decision"] == "PROMOTE"
     assert "failure_summary" in payload
-    assert payload["rules"]["family_margin"] == 0.25
+    assert payload["rules"]["family_margin"] == 0.20

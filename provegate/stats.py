@@ -58,6 +58,18 @@ def wilson(k: int, n: int, z: float = 1.959963984540054) -> tuple[float, float]:
     return (max(0.0, centre - half), min(1.0, centre + half))
 
 
+def _spent_alpha(alpha: float, round_index: int) -> float:
+    """Alpha for restart `round_index` (0-based).
+
+    Each restart is another look at the same live stream. Spending
+    alpha / ((k+1)(k+2)) on look k keeps the infinite sum equal to alpha,
+    so a model that stays at the promised rate is not rolled back just
+    because the monitor kept watching.
+    """
+    k = max(0, int(round_index))
+    return alpha / ((k + 1) * (k + 2))
+
+
 class SPRT:
     """Wald's sequential probability ratio test on a live failure rate.
 
@@ -65,6 +77,10 @@ class SPRT:
     Crossing the upper bound means the new model is failing more often than the
     gate promised, so the update should be rolled back. Crossing the lower bound
     means it is holding up; the test then restarts so it keeps watching.
+
+    Restarts spend a shrinking share of alpha. Without that, a model failing at
+    exactly the promised rate was rolled back in most long runs, because each
+    restart was a fresh test at the original alpha.
     """
 
     def __init__(self, p0: float, p1: float, alpha: float = 0.05, beta: float = 0.10):
@@ -73,12 +89,17 @@ class SPRT:
         if not (0 < alpha < 1 and 0 < beta < 1):
             raise ValueError("need 0 < alpha < 1 and 0 < beta < 1")
         self.p0, self.p1, self.alpha, self.beta = p0, p1, alpha, beta
-        self.upper = math.log((1 - beta) / alpha)
-        self.lower = math.log(beta / (1 - alpha))
         self.llr = 0.0
         self.n = 0
         self.failures = 0
         self.accepted_rounds = 0
+        self.round_alpha = _spent_alpha(alpha, 0)
+        self._set_bounds()
+
+    def _set_bounds(self) -> None:
+        self.round_alpha = _spent_alpha(self.alpha, self.accepted_rounds)
+        self.upper = math.log((1 - self.beta) / self.round_alpha)
+        self.lower = math.log(self.beta / (1 - self.round_alpha))
 
     def update(self, failed: bool) -> str:
         self.n += 1
@@ -92,6 +113,7 @@ class SPRT:
         if self.llr <= self.lower:
             self.llr = 0.0
             self.accepted_rounds += 1
+            self._set_bounds()
             return "holding"
         return "watching"
 
@@ -100,6 +122,7 @@ class SPRT:
             "p0": self.p0,
             "p1": self.p1,
             "alpha": self.alpha,
+            "round_alpha": self.round_alpha,
             "beta": self.beta,
             "llr": self.llr,
             "upper": self.upper,

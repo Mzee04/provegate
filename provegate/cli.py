@@ -37,7 +37,10 @@ def build_parser() -> argparse.ArgumentParser:
     check_p.add_argument("--alpha", type=float, default=0.05)
     check_p.add_argument("--min-gain", type=float, default=0.03)
     check_p.add_argument("--unseen-margin", type=float, default=0.05)
-    check_p.add_argument("--family-margin", type=float, default=0.25)
+    check_p.add_argument("--family-margin", type=float, default=0.20)
+    check_p.add_argument("--min-family-size", type=int, default=5)
+    check_p.add_argument("--unseen-noise-cases", type=int, default=3)
+    check_p.add_argument("--max-error-rate", type=float, default=0.05)
     check_p.add_argument("--attempt", type=int, default=None, help="1-indexed retrain look; spends alpha/max-looks")
     check_p.add_argument("--max-looks", type=int, default=4)
     check_p.add_argument("--exam-id", default=None)
@@ -65,6 +68,9 @@ def main(argv: list[str] | None = None) -> int:
             unseen_margin=args.unseen_margin,
             family_margin=args.family_margin,
             max_looks=args.max_looks,
+            min_family_size=args.min_family_size,
+            unseen_noise_cases=args.unseen_noise_cases,
+            max_error_rate=args.max_error_rate,
         )
         budget = None
         if args.attempt is not None:

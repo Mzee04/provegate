@@ -1,4 +1,6 @@
-"""Replay-buffer helpers: mix previously passing cases with corrected mistakes.
+"""Optional replay-mix utility. This is not part of the promotion gate.
+
+Replay-buffer helpers: mix previously passing cases with corrected mistakes.
 
 The default mix is about half passes and half fixes, so families the current
 model already handled have rows protecting them. This module only builds the

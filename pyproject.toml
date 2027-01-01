@@ -1,38 +1,46 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "provegate"
-version = "0.2.1"
+version = "0.3.0"
 description = "Promote a model or agent update only when it proves it is better on held-out cases it never saw."
 readme = "README.md"
-license = {text = "MIT"}
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.10"
 authors = [{name = "Toyyib Olamilekan", email = "allahumuhyy767@gmail.com"}]
 dependencies = []
 keywords = ["evaluation", "mcnemar", "gate", "rollback", "agents"]
 classifiers = [
-  "Development Status :: 3 - Alpha",
+  "Development Status :: 4 - Beta",
   "Intended Audience :: Developers",
-  "License :: OSI Approved :: MIT License",
+  "Intended Audience :: Science/Research",
+  "Operating System :: OS Independent",
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3.10",
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
   "Topic :: Scientific/Engineering",
+  "Topic :: Software Development :: Testing",
   "Typing :: Typed",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "build>=1"]
 
 [project.scripts]
 provegate = "provegate.cli:main"
 
 [project.urls]
 Homepage = "https://github.com/Mzee04/provegate"
-Source = "https://github.com/Mzee04/molt"
+Documentation = "https://github.com/Mzee04/provegate#readme"
+Repository = "https://github.com/Mzee04/provegate"
+Source = "https://github.com/Mzee04/provegate"
+Issues = "https://github.com/Mzee04/provegate/issues"
+Changelog = "https://github.com/Mzee04/provegate/releases"
 
 [tool.setuptools.packages.find]
 include = ["provegate*"]

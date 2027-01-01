@@ -15,11 +15,12 @@ from .pairs import OneRowCheck, filter_training_pairs, keep_training_pair, one_r
 from .reasons import classify_reason, summarize_failures
 from .registry import CandidateRegistry, RegistryRow, training_fingerprint
 from .replay import ReplayBuffer, ReplayMix, mix_replay
+from . import utils
 from .rollback import RollbackMonitor
 from .stats import SPRT, binom_two_sided, mcnemar_exact, mcnemar_exact_fraction, wilson
-from .types import CaseResult, Decision, FamilyStats, GateRules, PairedStats
+from .types import CaseResult, Decision, FamilyStats, GateRules, PairedStats, format_p_value
 
-__version__ = "0.2.1"
+__version__ = "0.3.0"
 
 __all__ = [
     "AlphaBudget",
@@ -46,6 +47,7 @@ __all__ = [
     "decide",
     "diagnose",
     "filter_training_pairs",
+    "format_p_value",
     "keep_training_pair",
     "load_csv",
     "load_json",

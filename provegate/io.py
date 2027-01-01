@@ -12,11 +12,16 @@ from .types import CaseResult
 
 _TRUE = {"1", "true", "t", "yes", "y", "pass", "passed", "ok", "success"}
 _FALSE = {"0", "false", "f", "no", "n", "fail", "failed", "failure"}
+_ERRORED = {"errored", "error", "errored_out", "timeout", "exception"}
 
 _CASE_KEYS = ("case_id", "case", "id")
 _FAMILY_KEYS = ("family",)
 _CURRENT_KEYS = ("current_passed", "current", "incumbent_passed", "incumbent")
 _CANDIDATE_KEYS = ("candidate_passed", "candidate")
+_CURRENT_OUTCOME_KEYS = ("current_outcome", "incumbent_outcome")
+_CANDIDATE_OUTCOME_KEYS = ("candidate_outcome", "outcome")
+_CURRENT_ERRORED_KEYS = ("current_errored", "incumbent_errored", "current_error")
+_CANDIDATE_ERRORED_KEYS = ("candidate_errored", "candidate_error")
 _SPLIT_KEYS = ("split",)
 _UNSEEN_KEYS = ("unseen", "never_trained")
 _CURRENT_REASON_KEYS = ("current_reason", "incumbent_reason", "current_fail_reason")
@@ -53,6 +58,20 @@ def parse_bool(value: Any, *, field: str) -> bool:
     raise ResultsError(f"{field} must be a pass/fail value, got {value!r}")
 
 
+def parse_outcome(value: Any, *, field: str) -> tuple[bool, bool]:
+    """Return (passed, errored). Errored is a third outcome, not a fail."""
+    if isinstance(value, str) and value.strip().lower() in _ERRORED:
+        return False, True
+    return parse_bool(value, field=field), False
+
+
+def _optional_bool(record: Mapping[str, Any], keys: Sequence[str], *, field: str) -> bool | None:
+    raw = _first(record, keys)
+    if raw is None:
+        return None
+    return parse_bool(raw, field=field)
+
+
 def _first(record: Mapping[str, Any], keys: Sequence[str]) -> Any:
     for key in keys:
         if key in record and record[key] is not None and record[key] != "":
@@ -75,6 +94,39 @@ def _parse_split(record: Mapping[str, Any]) -> str | None:
     return "unseen" if parse_bool(flag, field="unseen") else "heldout"
 
 
+_ERROR_REASONS = {
+    "no_sql",
+    "unsafe",
+    "sql_error",
+    "timeout",
+    "never_ran",
+    "exec_error",
+    "did_not_run",
+    "error",
+    "exception",
+    "model_error",
+    "api_error",
+    "inference_error",
+}
+
+
+def _reason_is_error(reason: str | None) -> bool:
+    if reason is None or str(reason).strip() == "":
+        return False
+    key = str(reason).strip().lower().replace("-", "_").replace(" ", "_")
+    if key in _ERROR_REASONS:
+        return True
+    if "never" in key and "ran" in key:
+        return True
+    if "sql" in key and "error" in key:
+        return True
+    if "timeout" in key or "unsafe" in key:
+        return True
+    if key.endswith("_error") or key.endswith("_exception"):
+        return True
+    return False
+
+
 def _optional_text(record: Mapping[str, Any], keys: Sequence[str]) -> str | None:
     raw = _first(record, keys)
     if raw is None:
@@ -93,6 +145,10 @@ def parse_case(record: Mapping[str, Any] | CaseResult, *, index: int | None = No
     family = _first(record, _FAMILY_KEYS)
     current = _first(record, _CURRENT_KEYS)
     candidate = _first(record, _CANDIDATE_KEYS)
+    current_outcome = _first(record, _CURRENT_OUTCOME_KEYS)
+    candidate_outcome = _first(record, _CANDIDATE_OUTCOME_KEYS)
+    current_errored_flag = _optional_bool(record, _CURRENT_ERRORED_KEYS, field="current_errored")
+    candidate_errored_flag = _optional_bool(record, _CANDIDATE_ERRORED_KEYS, field="candidate_errored")
     where = f" for case {case_id!r}" if case_id is not None else (
         f" at index {index}" if index is not None else ""
     )
@@ -100,12 +156,28 @@ def parse_case(record: Mapping[str, Any] | CaseResult, *, index: int | None = No
         raise ResultsError(f"missing case id{where}")
     if family is None:
         raise ResultsError(f"missing family{where}")
-    if current is None:
+    if current is None and current_outcome is None and not current_errored_flag:
         raise ResultsError(f"missing current pass/fail{where}")
-    if candidate is None:
+    if candidate is None and candidate_outcome is None and not candidate_errored_flag:
         raise ResultsError(f"missing candidate pass/fail{where}")
-    current_passed = parse_bool(current, field=f"current_passed{where}")
-    candidate_passed = parse_bool(candidate, field=f"candidate_passed{where}")
+
+    current_passed, current_errored = False, bool(current_errored_flag)
+    candidate_passed, candidate_errored = False, bool(candidate_errored_flag)
+    if current_outcome is not None:
+        current_passed, outcome_errored = parse_outcome(current_outcome, field=f"current_outcome{where}")
+        current_errored = current_errored or outcome_errored
+    elif current is not None:
+        current_passed, outcome_errored = parse_outcome(current, field=f"current_passed{where}")
+        current_errored = current_errored or outcome_errored
+    if candidate_outcome is not None:
+        candidate_passed, outcome_errored = parse_outcome(
+            candidate_outcome, field=f"candidate_outcome{where}"
+        )
+        candidate_errored = candidate_errored or outcome_errored
+    elif candidate is not None:
+        candidate_passed, outcome_errored = parse_outcome(candidate, field=f"candidate_passed{where}")
+        candidate_errored = candidate_errored or outcome_errored
+
     current_reason = _optional_text(record, _CURRENT_REASON_KEYS)
     candidate_reason = _optional_text(record, _CANDIDATE_REASON_KEYS)
     # A lone `reason` field is the candidate verdict in Molt traces. Do not
@@ -113,6 +185,13 @@ def parse_case(record: Mapping[str, Any] | CaseResult, *, index: int | None = No
     if current_reason is None and "reason" in record and "candidate_reason" not in record:
         if not candidate_passed and current_passed:
             candidate_reason = candidate_reason or _optional_text(record, ("reason",))
+    # API / inference errors recorded only as a never-ran reason are still
+    # errors, not wrong answers. Explicit pass/fail without that reason stays
+    # a scored verdict.
+    if not current_passed and _reason_is_error(current_reason):
+        current_errored = True
+    if not candidate_passed and _reason_is_error(candidate_reason):
+        candidate_errored = True
     return CaseResult(
         case_id=str(case_id),
         family=str(family),
@@ -123,6 +202,8 @@ def parse_case(record: Mapping[str, Any] | CaseResult, *, index: int | None = No
         candidate_reason=candidate_reason,
         current_answer=_optional_text(record, _CURRENT_ANSWER_KEYS),
         candidate_answer=_optional_text(record, _CANDIDATE_ANSWER_KEYS),
+        current_errored=current_errored,
+        candidate_errored=candidate_errored,
     )
 
 

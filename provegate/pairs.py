@@ -1,4 +1,6 @@
-"""Keep a training pair only if the fix still holds after a one-row data change.
+"""Optional training-pair utility. This is not part of the promotion gate.
+
+Keep a training pair only if the fix still holds after a one-row data change.
 
 A query that matches gold on one database can still be a coincidence. Change
 one row so two plausible queries diverge, then keep the fix only if it still
