@@ -19,7 +19,7 @@ The one live run is recorded in [`runs/real-20261229.json`](https://github.com/M
 | Held-out questions (94) | 57/94 | 25/94 |
 | Never-trained families (45) | 45/45 | 40/45 |
 
-On the held-out questions the candidate won 12 disagreements and lost 44. McNemar's exact two-sided p-value is `2.0876568218419767e-05` (Molt printed `2.09e-05`). On the never-trained families the candidate fell from 45/45 to 40/45, a drop of 5/45, past the 5/100 limit. The gate rejected the update, and `gemma-4-26b-a4b-it` stayed in place.
+On the held-out questions the candidate won 12 disagreements and lost 44. McNemar's exact two-sided p-value is `0.00002` (the exact value is `2.0876568218419767e-05`; Molt printed `2.09e-05`). On the never-trained families the candidate fell from 45/45 to 40/45, a drop of 5/45, past the noise-aware limit. The gate rejected the update, and `gemma-4-26b-a4b-it` stayed in place.
 
 `python examples/molt_real_gate.py` rebuilds that decision from the run file and asserts `REJECT`. The 94 held-out rows are copied from `last_report.per_case`. The run file does not store never-trained per-case rows, only family aggregates: `distinct_products` 40/40 vs 40/40, and `busiest_weekday` 5/5 vs 0/5. Those aggregates uniquely determine every never-trained pass/fail. The example uses placeholder case ids for that split and does not invent outcomes.
 
@@ -49,14 +49,17 @@ provegate check fresh.jsonl --attempt 2 --vintage vintage.jsonl --vintage-size 9
 
 Exit codes: `0` PROMOTE, `1` REJECT, `2` INCONCLUSIVE, `3` input error.
 
-Each input row needs a case id, a family, and pass/fail for the current model and the candidate. JSONL and CSV use those columns. A JSON file may be a list of rows, or an object with a `cases` list and optional `never_trained_families`.
+Each input row needs a case id, a family, and a result for the current model and the candidate. A result is pass, fail, or `errored`. JSONL and CSV use those columns. A JSON file may be a list of rows, or an object with a `cases` list and optional `never_trained_families`.
 
 Accepted field names:
 
 - case id: `case_id`, `case`, `id`
-- current result: `current_passed`, `current`, `incumbent_passed`, `incumbent`
-- candidate result: `candidate_passed`, `candidate`
+- current result: `current_passed`, `current`, `incumbent_passed`, `incumbent`, `current_outcome`
+- candidate result: `candidate_passed`, `candidate`, `candidate_outcome`
+- errored flags: `current_errored`, `candidate_errored`
 - optional split: `split` = `heldout` or `unseen`
+
+`errored` means the API or the model never produced a score. That case is left out of win/loss counts. A fail with a never-ran reason such as `timeout`, `sql_error`, or `model_error` is treated as `errored`.
 
 ## API
 
@@ -67,28 +70,35 @@ Accepted field names:
 ### `Decision`
 
 - `decision`: `PROMOTE`, `REJECT`, or `INCONCLUSIVE`
-- `reasons`: plain sentences with exact counts and the exact McNemar p-value
-- `heldout`, `unseen`: `PairedStats` with `n`, pass counts, wins, losses, p-value, rates, gain, and Wilson 95% intervals
+- `reasons`: plain sentences with exact counts and a readable McNemar p-value
+- `heldout`, `unseen`: `PairedStats` with `n`, pass counts, wins, losses, p-value, rates, gain, Wilson 95% intervals, and `errored`
 - `per_family`: per-family counts
 - `family_floor_failures`, `control_regressions`, `failure_summary`, `diagnostics`
+- `n_errored`: cases left out because a side errored
 - `report`: Markdown report
 - `to_dict()`: the same fields as JSON-ready data
 
 ### Decision rules
 
-Defaults: `alpha=0.05`, `min_gain=0.03`, `unseen_margin=0.05`, `family_margin=0.25`, `max_looks=4`.
+Defaults match Molt's live gate: `alpha=0.05`, `min_gain=0.03`, `unseen_margin=0.05`, `family_margin=0.20`, `max_looks=4`.
 
-- **PROMOTE** only if the held-out gain is at least `min_gain`, McNemar p is under `alpha`, the candidate won more disagreements than it lost, never-trained families did not drop by more than `unseen_margin`, and no family dropped by more than `family_margin`.
-- **REJECT** if McNemar is significant and the candidate lost more disagreements, if never-trained families dropped past the limit, or if any family dropped past the per-family floor.
-- **INCONCLUSIVE** if the candidate is not proven better and not proven worse. Ties, zero disagreements, tiny samples, and all-pass exams land here unless a reject rule already failed.
+Two extra defaults sit beside those Molt values:
+
+- `unseen_noise_cases=3`. The same Molt model scored 42/45 and later 45/45 on the never-trained families, a 3-case swing. A 5/100 limit on 45 cases is only 2.25 cases, tighter than that observed noise. The never-trained check therefore rejects only when the drop is past `max(unseen_margin, unseen_noise_cases / n)`. On 45 cases that limit is 3/45, so 3/45 stays inside noise and 5/45 still rejects. On a large never-trained set the 5/100 policy is the tighter of the two.
+- `min_family_size=5`. A family with fewer than five scored cases cannot veto on its own. One question in its own family is not enough evidence for a family-floor reject.
+- `max_error_rate=0.05`. If more than 5/100 cases error, the gate returns `INCONCLUSIVE` and does not promote or reject.
+
+- **PROMOTE** only if the held-out gain is at least `min_gain`, McNemar p is under `alpha`, the candidate won more disagreements than it lost, never-trained families did not drop past the noise-aware limit, no family of at least `min_family_size` dropped by more than `family_margin`, and the errored share is within `max_error_rate`.
+- **REJECT** if McNemar is significant and the candidate lost more disagreements, if never-trained families dropped past the limit, or if any family large enough to veto dropped past the per-family floor.
+- **INCONCLUSIVE** if the candidate is not proven better and not proven worse, or if too many cases errored. Ties, zero disagreements, tiny samples, and all-pass exams land here unless a reject rule already failed.
 
 A one-off `check()` still uses `alpha=0.05`. On a retrain, pass `attempt=` so each look spends a fixed share of that alpha: default `0.05 / 4 = 0.0125` for four looks. A fifth look cannot promote. That budget is why a later candidate cannot keep rolling the same exam at p < 0.05 until luck lands.
 
-The per-family floor is there so a model can win overall McNemar, wipe out one family, and still be stopped. Set `family_margin=1.0` to turn the floor off.
+The per-family floor is there so a model can win overall McNemar, wipe out one family, and still be stopped. The default 20/100 matches Molt's live `family_max_drop`. Set `family_margin=1.0` to turn the floor off. Set `min_family_size=1` if a one-case family should still be able to veto.
 
 If you name never-trained families and those families are missing, the gate will not promote.
 
-Comparisons use exact fractions. `0.03` is treated as `3/100`. Reasons print counts such as `25/94`, not rounded percents.
+Comparisons use exact fractions. `0.03` is treated as `3/100`. Reasons print counts such as `25/94`, not rounded percents. P-values print as readable decimals such as `p = 0.00002`. The exact dyadic fraction stays on `PairedStats.p_exact`.
 
 ### Loaders
 
@@ -104,7 +114,9 @@ monitor = RollbackMonitor.from_decision(decision)  # only after PROMOTE
 state = monitor.update(failed=True)  # "watching", "holding", or "rollback"
 ```
 
-H0 is the worst held-out failure rate the candidate's Wilson 95% interval still allows, clamped the way Molt clamped it: `p0 = min(0.9, max(0.02, 1 - candidate_ci_low))`. H1 is 10 points worse, capped at 0.97. SPRT alpha is 0.02 and beta is 0.10. Crossing the upper bound means roll back. Crossing the lower bound means the candidate is holding; the test restarts and keeps watching.
+H0 is the worst held-out failure rate the candidate's Wilson 95% interval still allows, clamped the way Molt clamped it: `p0 = min(0.9, max(0.02, 1 - candidate_ci_low))`. H1 is 10 points worse, capped at 0.97. SPRT alpha is 0.02 and beta is 0.10. Crossing the upper bound means roll back. Crossing the lower bound means the candidate is holding.
+
+The monitor keeps watching after a hold, so it restarts the SPRT. A restart used to be a fresh test at the original alpha. Over 5,000 live requests that repeated testing rolled back a model failing at exactly the promised rate in most runs. Each restart now spends a shrinking share of alpha, `alpha / ((k+1)(k+2))` on look `k`, so the infinite sum of those shares is still `alpha`. Keep feeding live pass/fail for as long as the candidate stays in place. Do not treat a restart as a brand-new 0.02 test.
 
 ### Statistics
 
@@ -127,22 +139,6 @@ summarize_failures(cases)
 ```
 
 Optional result fields: `current_reason`, `candidate_reason`, `current_answer`, `candidate_answer`. Aliases include `reason` for the candidate verdict.
-
-One-row data check before keeping a training pair:
-
-```python
-from provegate import one_row_check, filter_training_pairs
-check = one_row_check(original_passed=True, perturbed_passed=False)
-# keep is False: the fix matched once, then failed after one row changed
-kept, checks = filter_training_pairs(pairs)
-```
-
-Replay mix, default half previously passing rows and half fixes:
-
-```python
-from provegate import mix_replay, ReplayBuffer
-mix = mix_replay(fixes, passes, pass_share=0.5)
-```
 
 Alpha budget, rejected-candidate registry, dual holdout:
 
@@ -169,6 +165,26 @@ print(report.collapsed_families, report.inverted_policies, report.control_regres
 
 `check()` already attaches `failure_summary`, `diagnostics`, `family_floor_failures`, and `control_regressions` to the `Decision`.
 
+### Separate utilities, not part of the gate
+
+Replay mixing and training-pair filters belong to a trainer, not to a promotion gate. They stay importable for callers that already use them, and they are grouped under `provegate.utils`. They do not change `check()`.
+
+One-row data check before keeping a training pair:
+
+```python
+from provegate.utils import one_row_check, filter_training_pairs
+check = one_row_check(original_passed=True, perturbed_passed=False)
+# keep is False: the fix matched once, then failed after one row changed
+kept, checks = filter_training_pairs(pairs)
+```
+
+Replay mix, default half previously passing rows and half fixes:
+
+```python
+from provegate.utils import mix_replay, ReplayBuffer
+mix = mix_replay(fixes, passes, pass_share=0.5)
+```
+
 ## When to use it
 
 Use the gate when you are about to replace a working model or agent and you can score both versions on the same held-out cases:
@@ -183,13 +199,13 @@ After a promotion, feed live pass/fail into `RollbackMonitor`. If the failure ra
 
 ## Limits
 
-- The gate needs paired binary outcomes. It does not score free-text quality, latency, or cost.
+- The gate needs paired outcomes. A pass, a fail, or an error. It does not score free-text quality, latency, or cost.
 - McNemar uses only disagreements. If the two versions almost never disagree, the result is inconclusive even on a large exam.
 - A small held-out set often cannot prove a 3-point gain. Inconclusive means keep the current model.
-- The never-trained check is a drop limit on the pooled never-trained pass rate. The per-family floor is a separate drop limit on each family, including never-trained control families.
+- The never-trained check is a drop limit on the pooled never-trained pass rate, widened when a 3-case swing would otherwise look like a regression. The per-family floor is a separate drop limit on each family large enough to veto, including never-trained control families.
 - A one-off gate uses alpha 0.05. Retrains should pass `attempt=` so the exam's alpha is spent across looks. The library does not rotate the exam for you; `check_vintages` reports a fresh set beside a second-vintage holdout.
 - Wilson intervals describe the exam sample. They are not a guarantee about live traffic.
-- SPRT assumes independent live trials and a stable failure rate. It is a monitor, not a second exam.
+- SPRT assumes independent live trials and a stable failure rate. It is a monitor, not a second exam. Restarts spend alpha so a long watch does not keep buying fresh false-alarm chances.
 - The library does not run models, call APIs, or store results. You bring the per-case verdicts.
 
 ## License

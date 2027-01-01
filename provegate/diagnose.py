@@ -137,13 +137,14 @@ def diagnose_family(
     same_answer_share: float = 0.8,
     diffuse_share: float = 0.5,
 ) -> FamilyDiagnosis:
-    n = len(members)
-    current_pass = sum(1 for c in members if c.current_passed)
-    candidate_pass = sum(1 for c in members if c.candidate_passed)
+    scored = [c for c in members if not c.errored]
+    n = len(scored)
+    current_pass = sum(1 for c in scored if c.current_passed)
+    candidate_pass = sum(1 for c in scored if c.candidate_passed)
     collapsed = current_pass > 0 and candidate_pass == 0
     drop = current_pass - candidate_pass
     drop_exact = f"{drop}/{n}" if n else "0/0"
-    failures = [c for c in members if not c.candidate_passed]
+    failures = [c for c in scored if not c.candidate_passed]
     kinds = [classify_reason(c.candidate_reason, passed=False) for c in failures]
     never_ran = sum(1 for k in kinds if k == "never_ran")
     wrong_rows = sum(1 for k in kinds if k == "wrong_rows")
@@ -154,7 +155,7 @@ def diagnose_family(
     answers_recorded = bool(failures) and len(recorded) == len(failures)
     modal, modal_n, modal_share = _modal(recorded) if recorded else (None, 0, 0.0)
 
-    current_failures = [c for c in members if not c.current_passed]
+    current_failures = [c for c in scored if not c.current_passed]
     current_answers = [_answer_key(c.current_answer) for c in current_failures]
     current_recorded = [a for a in current_answers if a is not None]
     current_share: float | None
@@ -261,11 +262,12 @@ def control_regressions(
     rows: list[ControlRegression] = []
     limit = Fraction(str(margin))
     for family, members in grouped.items():
-        n = len(members)
-        current_pass = sum(1 for c in members if c.current_passed)
-        candidate_pass = sum(1 for c in members if c.candidate_passed)
+        scored = [c for c in members if not c.errored]
+        n = len(scored)
+        current_pass = sum(1 for c in scored if c.current_passed)
+        candidate_pass = sum(1 for c in scored if c.candidate_passed)
         drop = Fraction(current_pass - candidate_pass, n) if n else Fraction(0)
-        if drop > limit:
+        if n and drop > limit:
             rows.append(
                 ControlRegression(
                     family=family,
@@ -285,7 +287,8 @@ def diagnose(
     *,
     never_trained_families: Sequence[str] | None = None,
     same_answer_share: float = 0.8,
-    family_margin: float = 0.25,
+    family_margin: float = 0.20,
+    min_family_size: int = 5,
 ) -> Diagnostics:
     """Diagnose collapsed families, inverted policies, and control regressions."""
     cases = parse_cases(results)
@@ -316,7 +319,7 @@ def diagnose(
     limit = Fraction(str(family_margin))
     for row in families:
         drop = Fraction(row.current_pass - row.candidate_pass, row.n) if row.n else Fraction(0)
-        if drop > limit:
+        if row.n >= min_family_size and drop > limit:
             notes.append(
                 f"family {row.family} dropped {row.current_pass - row.candidate_pass}/{row.n}, "
                 f"past the per-family floor"
@@ -334,12 +337,16 @@ def family_floor_failures(
     per_family: Sequence[FamilyStats],
     *,
     margin: float,
+    min_family_size: int = 1,
 ) -> list[FamilyStats]:
-    """Families whose pass-rate drop is past the per-family floor."""
+    """Families whose pass-rate drop is past the per-family floor.
+
+    Families smaller than `min_family_size` are reported but cannot veto.
+    """
     limit = Fraction(str(margin))
     failed: list[FamilyStats] = []
     for row in per_family:
-        if row.n <= 0:
+        if row.n < min_family_size:
             continue
         drop = Fraction(row.current_pass - row.candidate_pass, row.n)
         if drop > limit:

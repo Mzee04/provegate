@@ -25,6 +25,7 @@ from .types import (
     FamilyStats,
     GateRules,
     PairedStats,
+    format_p_value,
     threshold_str,
 )
 
@@ -40,7 +41,7 @@ def _count_delta(candidate_pass: int, current_pass: int, n: int) -> str:
     return f"{candidate_pass - current_pass}/{n}"
 
 
-def pair(current: Sequence[bool], candidate: Sequence[bool]) -> PairedStats:
+def pair(current: Sequence[bool], candidate: Sequence[bool], *, errored: int = 0) -> PairedStats:
     if len(current) != len(candidate):
         raise ValueError("current and candidate result lists must be the same length")
     n = len(current)
@@ -64,7 +65,16 @@ def pair(current: Sequence[bool], candidate: Sequence[bool]) -> PairedStats:
         gain_exact=_count_delta(candidate_pass, current_pass, n) if n else "0/0",
         current_ci=wilson(current_pass, n),
         candidate_ci=wilson(candidate_pass, n),
+        errored=errored,
     )
+
+
+def _scored(cases: Sequence[CaseResult]) -> list[CaseResult]:
+    return [case for case in cases if not case.errored]
+
+
+def _errored_count(cases: Sequence[CaseResult]) -> int:
+    return sum(1 for case in cases if case.errored)
 
 
 def _is_unseen(case: CaseResult, never_trained: set[str]) -> bool:
@@ -93,11 +103,12 @@ def _family_breakdown(cases: Sequence[CaseResult], *, unseen: bool) -> list[Fami
     rows: list[FamilyStats] = []
     split = "unseen" if unseen else "heldout"
     for family, members in grouped.items():
-        n = len(members)
-        current_pass = sum(1 for c in members if c.current_passed)
-        candidate_pass = sum(1 for c in members if c.candidate_passed)
-        wins = sum(1 for c in members if c.candidate_passed and not c.current_passed)
-        losses = sum(1 for c in members if c.current_passed and not c.candidate_passed)
+        scored = _scored(members)
+        n = len(scored)
+        current_pass = sum(1 for c in scored if c.current_passed)
+        candidate_pass = sum(1 for c in scored if c.candidate_passed)
+        wins = sum(1 for c in scored if c.candidate_passed and not c.current_passed)
+        losses = sum(1 for c in scored if c.current_passed and not c.candidate_passed)
         delta = Fraction(candidate_pass - current_pass, n) if n else Fraction(0)
         rows.append(
             FamilyStats(
@@ -112,6 +123,7 @@ def _family_breakdown(cases: Sequence[CaseResult], *, unseen: bool) -> list[Fami
                 candidate_rate=(candidate_pass / n) if n else 0.0,
                 delta=float(delta),
                 delta_exact=_count_delta(candidate_pass, current_pass, n) if n else "0/0",
+                errored=_errored_count(members),
             )
         )
     rows.sort(key=lambda r: (-r.delta, r.family))
@@ -132,6 +144,8 @@ def decide(
     per_family: Sequence[FamilyStats] | None = None,
     budget_exhausted: bool = False,
     attempt: int | None = None,
+    n_cases: int | None = None,
+    n_errored: int = 0,
 ) -> tuple[str, list[str]]:
     """Return PROMOTE, REJECT, or INCONCLUSIVE and the exact reasons."""
     rules.validate()
@@ -139,12 +153,13 @@ def decide(
     proven_worse = False
     proven_better = True
 
-    gain = _heldout_gain(heldout)
+    gain = _heldout_gain(heldout) if heldout.n else Fraction(0)
     min_gain = rules.min_gain_fraction()
     alpha = rules.alpha_fraction()
     p = mcnemar_exact_fraction(heldout.wins, heldout.losses)
-    margin = rules.unseen_margin_fraction()
     family_margin = rules.family_margin_fraction()
+    total_cases = n_cases if n_cases is not None else heldout.n + n_errored
+    error_limit = rules.max_error_rate_fraction()
 
     if budget_exhausted:
         proven_better = False
@@ -168,7 +183,7 @@ def decide(
             f"which meets the required {threshold_str(min_gain)}"
         )
 
-    p_text = f"{_fraction_str(p)} ({float(p)!r})"
+    p_text = format_p_value(float(p))
     if p >= alpha:
         proven_better = False
         reasons.append(
@@ -208,27 +223,37 @@ def decide(
             reasons.append(
                 "no never-trained families were provided, so that check was not run"
             )
+    elif unseen.n == 0:
+        proven_better = False
+        reasons.append(
+            "never-trained cases all errored, so the no-regression check could not be run"
+        )
     else:
         drop = Fraction(unseen.current_pass - unseen.candidate_pass, unseen.n)
-        if drop > margin:
+        limit = rules.unseen_limit_fraction(unseen.n)
+        if drop > limit:
             proven_better = False
             proven_worse = True
             reasons.append(
                 f"never-trained families scored {unseen.candidate_pass}/{unseen.n} "
                 f"against the current {unseen.current_pass}/{unseen.n}, a drop of "
                 f"{unseen.current_pass - unseen.candidate_pass}/{unseen.n}, "
-                f"which is past the {threshold_str(margin)} limit"
+                f"which is past the {threshold_str(limit)} limit"
             )
         else:
             reasons.append(
                 f"never-trained families scored {unseen.candidate_pass}/{unseen.n} "
                 f"against the current {unseen.current_pass}/{unseen.n}, a change of "
                 f"{_count_delta(unseen.candidate_pass, unseen.current_pass, unseen.n)}, "
-                f"which is within the {threshold_str(margin)} limit"
+                f"which is within the {threshold_str(limit)} limit"
             )
 
     if per_family:
-        floor_rows = family_floor_failures(per_family, margin=rules.family_margin)
+        floor_rows = family_floor_failures(
+            per_family,
+            margin=rules.family_margin,
+            min_family_size=rules.min_family_size,
+        )
         if floor_rows:
             proven_better = False
             proven_worse = True
@@ -245,8 +270,24 @@ def decide(
             )
         else:
             reasons.append(
-                f"no family dropped past the {threshold_str(family_margin)} per-family floor"
+                f"no family of at least {rules.min_family_size} scored cases dropped "
+                f"past the {threshold_str(family_margin)} per-family floor"
             )
+
+    if n_errored:
+        reasons.append(
+            f"{n_errored}/{total_cases} cases errored and were left out of the win/loss counts"
+        )
+    error_share = Fraction(n_errored, total_cases) if total_cases else Fraction(0)
+    if total_cases and error_share > error_limit:
+        reasons.append(
+            f"errored share {n_errored}/{total_cases} is above the "
+            f"{threshold_str(error_limit)} limit, so the gate will not decide"
+        )
+        return "INCONCLUSIVE", reasons
+    if heldout.n == 0:
+        reasons.append("no scored held-out cases remained after dropping errors")
+        return "INCONCLUSIVE", reasons
 
     if proven_better:
         return "PROMOTE", reasons
@@ -281,6 +322,9 @@ def _rules_for_attempt(
         unseen_margin=rules.unseen_margin,
         family_margin=rules.family_margin,
         max_looks=active.max_looks,
+        min_family_size=rules.min_family_size,
+        unseen_noise_cases=rules.unseen_noise_cases,
+        max_error_rate=rules.max_error_rate,
     )
     return updated, exhausted, float(per_look)
 
@@ -301,8 +345,10 @@ def check(
     `results` is a sequence of per-case records with case id, family, current
     passed, and candidate passed. Mark never-trained cases with split='unseen'
     or pass their family names in `never_trained_families`. Optional
-    `candidate_reason` / `candidate_answer` fields are kept for diagnostics
-    and do not change the pass/fail decision.
+    `candidate_reason` / `candidate_answer` fields are kept for diagnostics.
+    A case marked errored, or failed with a never-ran / API error reason, is
+    left out of win/loss counts. If the errored share is above
+    `rules.max_error_rate`, the gate returns INCONCLUSIVE.
 
     Pass `attempt` (1-indexed) on a retrain so the McNemar test uses the
     per-look alpha budget, default alpha/4 for four looks.
@@ -332,15 +378,20 @@ def check(
         raise ResultsError("no held-out cases to gate")
 
     missing = [f for f in requested if f not in present_families]
+    held_scored = _scored(held_cases)
+    unseen_scored = _scored(unseen_cases)
+    n_errored = _errored_count(cases)
     heldout = pair(
-        [c.current_passed for c in held_cases],
-        [c.candidate_passed for c in held_cases],
+        [c.current_passed for c in held_scored],
+        [c.candidate_passed for c in held_scored],
+        errored=_errored_count(held_cases),
     )
     unseen = None
     if unseen_cases:
         unseen = pair(
-            [c.current_passed for c in unseen_cases],
-            [c.candidate_passed for c in unseen_cases],
+            [c.current_passed for c in unseen_scored],
+            [c.candidate_passed for c in unseen_scored],
+            errored=_errored_count(unseen_cases),
         )
 
     per_family = _family_breakdown(held_cases, unseen=False) + _family_breakdown(
@@ -355,8 +406,14 @@ def check(
         per_family=per_family,
         budget_exhausted=budget_exhausted,
         attempt=attempt,
+        n_cases=len(cases),
+        n_errored=n_errored,
     )
-    floor_rows = family_floor_failures(per_family, margin=rules.family_margin)
+    floor_rows = family_floor_failures(
+        per_family,
+        margin=rules.family_margin,
+        min_family_size=rules.min_family_size,
+    )
     controls = control_regressions(
         cases,
         never_trained_families=requested or [c.family for c in unseen_cases],
@@ -374,6 +431,7 @@ def check(
         cases,
         never_trained_families=requested or sorted({c.family for c in unseen_cases}),
         family_margin=rules.family_margin,
+        min_family_size=rules.min_family_size,
     )
     decision = Decision(
         decision=label,  # type: ignore[arg-type]
@@ -394,6 +452,7 @@ def check(
         alpha_used=alpha_used,
         attempt=attempt,
         exam_id=exam_id,
+        n_errored=n_errored,
     )
     decision.report = render_report(decision)
     return decision

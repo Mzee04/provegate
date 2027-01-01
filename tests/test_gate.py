@@ -40,7 +40,7 @@ def test_promote_needs_gain_significance_and_no_regression():
     assert any("McNemar" in r and "not under" in r for r in decision.reasons)
 
     worse_unseen = [
-        case(f"u{i}", "never", True, i >= 3, split="unseen")
+        case(f"u{i}", "never", True, i >= 4, split="unseen")
         for i in range(20)
     ]
     decision = check(_cases_from_flags(good_current, good_candidate) + worse_unseen)
@@ -183,14 +183,18 @@ def test_reasons_use_exact_counts_not_rounded_percents():
     assert "-32/94" in text
     assert "2.09e-05" not in text
     assert "34.0%" not in text
+    assert "p = 0.00002" in text
+    assert "376078819397" not in text
     assert decision.heldout.p_value == pytest.approx(2.0876568218419767e-05)
+    assert decision.heldout.p_exact == "376078819397/18014398509481984"
 
 
 def test_custom_drop_limit():
     current = [False] * 12 + [True] * 50
     candidate = [True] * 12 + [True] * 50
-    unseen = [case(f"u{i}", "never", True, i >= 1, split="unseen") for i in range(20)]
-    # drop 1/20 = 0.05, which is not past the default 0.05 limit
+    unseen = [case(f"u{i}", "never", True, i >= 5, split="unseen") for i in range(100)]
+    # drop 5/100 = 0.05, which is not past the default 0.05 limit, and n is
+    # large enough that the 3-case noise allowance is smaller than 5/100
     decision = check(
         _cases_from_flags(current, candidate) + unseen,
         rules=GateRules(unseen_margin=0.05),

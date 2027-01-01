@@ -19,6 +19,20 @@ def threshold_str(value: Fraction) -> str:
     return f"{value.numerator}/{value.denominator}"
 
 
+def format_p_value(p: float) -> str:
+    """Readable McNemar p-value for reports, e.g. 0.00002."""
+    if p != p:
+        return "nan"
+    if p <= 0:
+        return "0"
+    if p >= 1:
+        return "1"
+    if p >= 0.001:
+        text = f"{p:.4f}".rstrip("0").rstrip(".")
+        return text or "0"
+    return f"{p:.5f}"
+
+
 def _rules_dict(rules: GateRules) -> dict[str, Any]:
     payload = asdict(rules)
     for key, value in list(payload.items()):
@@ -55,6 +69,12 @@ class CaseResult:
     candidate_reason: str | None = None
     current_answer: str | None = None
     candidate_answer: str | None = None
+    current_errored: bool = False
+    candidate_errored: bool = False
+
+    @property
+    def errored(self) -> bool:
+        return self.current_errored or self.candidate_errored
 
     def to_dict(self) -> dict[str, Any]:
         d = {
@@ -73,18 +93,32 @@ class CaseResult:
             d["current_answer"] = self.current_answer
         if self.candidate_answer is not None:
             d["candidate_answer"] = self.candidate_answer
+        if self.current_errored:
+            d["current_errored"] = True
+        if self.candidate_errored:
+            d["candidate_errored"] = True
         return d
 
 
 @dataclass(frozen=True)
 class GateRules:
-    """Promotion rules. Defaults match Molt's live gate."""
+    """Promotion rules.
+
+    Defaults match Molt's live gate: alpha 0.05, min gain 3/100, never-trained
+    drop 5/100, family drop 20/100, four looks. Two extra guards sit beside
+    those Molt defaults. `unseen_noise_cases=3` keeps a 3/45 same-model swing
+    from counting as a never-trained regression. `min_family_size=5` stops a
+    family with fewer than five scored cases from vetoing on its own.
+    """
 
     alpha: float | Fraction = 0.05
     min_gain: float = 0.03
     unseen_margin: float = 0.05
-    family_margin: float = 0.25
+    family_margin: float = 0.20
     max_looks: int = 4
+    min_family_size: int = 5
+    unseen_noise_cases: int = 3
+    max_error_rate: float = 0.05
 
     def alpha_fraction(self) -> Fraction:
         return as_fraction(self.alpha)
@@ -98,6 +132,17 @@ class GateRules:
     def family_margin_fraction(self) -> Fraction:
         return as_fraction(self.family_margin)
 
+    def max_error_rate_fraction(self) -> Fraction:
+        return as_fraction(self.max_error_rate)
+
+    def unseen_limit_fraction(self, n: int) -> Fraction:
+        """Never-trained drop limit, raised when n is small enough that 3 cases exceed 5/100."""
+        policy = self.unseen_margin_fraction()
+        if n <= 0 or self.unseen_noise_cases <= 0:
+            return policy
+        noise = Fraction(self.unseen_noise_cases, n)
+        return policy if policy >= noise else noise
+
     def validate(self) -> None:
         alpha = self.alpha_fraction()
         if not (0 < alpha < 1):
@@ -110,6 +155,13 @@ class GateRules:
             raise ValueError("family_margin must be >= 0")
         if self.max_looks < 1:
             raise ValueError("max_looks must be >= 1")
+        if self.min_family_size < 1:
+            raise ValueError("min_family_size must be >= 1")
+        if self.unseen_noise_cases < 0:
+            raise ValueError("unseen_noise_cases must be >= 0")
+        error_rate = self.max_error_rate_fraction()
+        if error_rate < 0 or error_rate > 1:
+            raise ValueError("max_error_rate must be in [0, 1]")
 
 
 @dataclass(frozen=True)
@@ -129,6 +181,7 @@ class PairedStats:
     gain_exact: str
     current_ci: tuple[float, float]
     candidate_ci: tuple[float, float]
+    errored: int = 0
 
     @property
     def disagreements(self) -> int:
@@ -139,6 +192,7 @@ class PairedStats:
         d["disagreements"] = self.disagreements
         d["current_ci"] = list(self.current_ci)
         d["candidate_ci"] = list(self.candidate_ci)
+        d["p_readable"] = format_p_value(self.p_value)
         return d
 
 
@@ -155,6 +209,7 @@ class FamilyStats:
     candidate_rate: float
     delta: float
     delta_exact: str
+    errored: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -183,6 +238,7 @@ class Decision:
     alpha_used: float | None = None
     attempt: int | None = None
     exam_id: str | None = None
+    n_errored: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -197,6 +253,7 @@ class Decision:
             "never_trained_families": list(self.never_trained_families),
             "missing_never_trained_families": list(self.missing_never_trained_families),
             "n_cases": self.n_cases,
+            "n_errored": self.n_errored,
             "family_floor_failures": list(self.family_floor_failures),
             "control_regressions": list(self.control_regressions),
             "failure_summary": self.failure_summary,

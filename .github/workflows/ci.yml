@@ -19,3 +19,15 @@ jobs:
           set +e
           provegate check examples/molt_real_20261229.jsonl
           test $? -eq 1
+
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install build
+      - run: python -m build
+      - run: python -m pip install dist/*.whl
+      - run: python -c "import provegate; assert provegate.__version__ == '0.3.0'"

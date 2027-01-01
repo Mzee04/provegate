@@ -25,6 +25,9 @@ NEVER_RAN_REASONS = frozenset({
     "did_not_run",
     "error",
     "exception",
+    "model_error",
+    "api_error",
+    "inference_error",
 })
 WRONG_ROWS_REASONS = frozenset({
     "wrong_result",
