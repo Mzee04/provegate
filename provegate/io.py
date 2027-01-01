@@ -12,7 +12,7 @@ from .types import CaseResult
 
 _TRUE = {"1", "true", "t", "yes", "y", "pass", "passed", "ok", "success"}
 _FALSE = {"0", "false", "f", "no", "n", "fail", "failed", "failure"}
-_ERRORED = {"errored", "error", "errored_out", "timeout", "exception"}
+_ERRORED = {"errored", "error", "errored_out"}
 
 _CASE_KEYS = ("case_id", "case", "id")
 _FAMILY_KEYS = ("family",)
@@ -94,19 +94,27 @@ def _parse_split(record: Mapping[str, Any]) -> str | None:
     return "unseen" if parse_bool(flag, field="unseen") else "heldout"
 
 
-_ERROR_REASONS = {
-    "no_sql",
-    "unsafe",
-    "sql_error",
-    "timeout",
-    "never_ran",
-    "exec_error",
-    "did_not_run",
-    "error",
-    "exception",
-    "model_error",
+# Only infrastructure / provider failures are errored. Model-side outcomes
+# such as sql_error, timeout, no_sql, and unsafe stay scored losses.
+_INFRA_ERROR_REASONS = {
     "api_error",
     "inference_error",
+    "model_error",
+    "provider_error",
+    "provider_timeout",
+    "rate_limit",
+    "rate_limited",
+    "http_error",
+    "server_error",
+    "internal_error",
+    "connection_error",
+    "network_error",
+    "unavailable",
+    "service_unavailable",
+    "bad_gateway",
+    "gateway_timeout",
+    "call_failed",
+    "no_response",
 }
 
 
@@ -114,15 +122,13 @@ def _reason_is_error(reason: str | None) -> bool:
     if reason is None or str(reason).strip() == "":
         return False
     key = str(reason).strip().lower().replace("-", "_").replace(" ", "_")
-    if key in _ERROR_REASONS:
+    if key in _INFRA_ERROR_REASONS:
         return True
-    if "never" in key and "ran" in key:
+    if "rate_limit" in key or "provider" in key:
         return True
-    if "sql" in key and "error" in key:
+    if key.endswith("_5xx") or key in {"5xx", "502", "503", "504"}:
         return True
-    if "timeout" in key or "unsafe" in key:
-        return True
-    if key.endswith("_error") or key.endswith("_exception"):
+    if "api" in key and "error" in key:
         return True
     return False
 
@@ -185,9 +191,8 @@ def parse_case(record: Mapping[str, Any] | CaseResult, *, index: int | None = No
     if current_reason is None and "reason" in record and "candidate_reason" not in record:
         if not candidate_passed and current_passed:
             candidate_reason = candidate_reason or _optional_text(record, ("reason",))
-    # API / inference errors recorded only as a never-ran reason are still
-    # errors, not wrong answers. Explicit pass/fail without that reason stays
-    # a scored verdict.
+    # Infrastructure / API failures are errored. A model-side fail such as
+    # sql_error, timeout, no_sql, or unsafe stays a scored loss.
     if not current_passed and _reason_is_error(current_reason):
         current_errored = True
     if not candidate_passed and _reason_is_error(candidate_reason):

@@ -337,7 +337,7 @@ def family_floor_failures(
     per_family: Sequence[FamilyStats],
     *,
     margin: float,
-    min_family_size: int = 1,
+    min_family_size: int = 5,
 ) -> list[FamilyStats]:
     """Families whose pass-rate drop is past the per-family floor.
 

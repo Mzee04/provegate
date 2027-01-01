@@ -346,9 +346,10 @@ def check(
     passed, and candidate passed. Mark never-trained cases with split='unseen'
     or pass their family names in `never_trained_families`. Optional
     `candidate_reason` / `candidate_answer` fields are kept for diagnostics.
-    A case marked errored, or failed with a never-ran / API error reason, is
-    left out of win/loss counts. If the errored share is above
-    `rules.max_error_rate`, the gate returns INCONCLUSIVE.
+    A case marked errored, or failed with an infrastructure / API error
+    reason, is left out of win/loss counts. Model-side failures such as
+    `sql_error` or `timeout` stay scored losses. If the errored share is
+    above `rules.max_error_rate`, the gate returns INCONCLUSIVE.
 
     Pass `attempt` (1-indexed) on a retrain so the McNemar test uses the
     per-look alpha budget, default alpha/4 for four looks.
