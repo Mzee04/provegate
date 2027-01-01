@@ -9,10 +9,14 @@ check stops a candidate that got worse on families it never saw in training.
 from __future__ import annotations
 
 from collections import defaultdict
+from dataclasses import dataclass
 from fractions import Fraction
 from typing import Iterable, Mapping, Sequence
 
+from .budget import AlphaBudget
+from .diagnose import control_regressions, diagnose, family_floor_failures
 from .io import ResultsError, parse_cases
+from .reasons import summarize_failures
 from .report import render_report
 from .stats import mcnemar_exact_fraction, wilson
 from .types import (
@@ -125,6 +129,9 @@ def decide(
     *,
     missing_never_trained_families: Sequence[str] = (),
     never_trained_requested: bool = False,
+    per_family: Sequence[FamilyStats] | None = None,
+    budget_exhausted: bool = False,
+    attempt: int | None = None,
 ) -> tuple[str, list[str]]:
     """Return PROMOTE, REJECT, or INCONCLUSIVE and the exact reasons."""
     rules.validate()
@@ -137,6 +144,15 @@ def decide(
     alpha = rules.alpha_fraction()
     p = mcnemar_exact_fraction(heldout.wins, heldout.losses)
     margin = rules.unseen_margin_fraction()
+    family_margin = rules.family_margin_fraction()
+
+    if budget_exhausted:
+        proven_better = False
+        look = attempt if attempt is not None else rules.max_looks + 1
+        reasons.append(
+            f"attempt {look} is past the {rules.max_looks}-look alpha budget, "
+            "so this exam cannot promote another candidate"
+        )
 
     if gain < min_gain:
         proven_better = False
@@ -211,11 +227,62 @@ def decide(
                 f"which is within the {threshold_str(margin)} limit"
             )
 
+    if per_family:
+        floor_rows = family_floor_failures(per_family, margin=rules.family_margin)
+        if floor_rows:
+            proven_better = False
+            proven_worse = True
+            bits = []
+            for row in floor_rows:
+                bits.append(
+                    f"{row.family} {row.candidate_pass}/{row.n} vs {row.current_pass}/{row.n} "
+                    f"(drop {row.current_pass - row.candidate_pass}/{row.n})"
+                )
+            reasons.append(
+                "per-family floor failed: "
+                + "; ".join(bits)
+                + f", past the {threshold_str(family_margin)} family drop limit"
+            )
+        else:
+            reasons.append(
+                f"no family dropped past the {threshold_str(family_margin)} per-family floor"
+            )
+
     if proven_better:
         return "PROMOTE", reasons
     if proven_worse:
         return "REJECT", reasons
     return "INCONCLUSIVE", reasons
+
+
+def _rules_for_attempt(
+    rules: GateRules,
+    *,
+    attempt: int | None,
+    budget: AlphaBudget | None,
+) -> tuple[GateRules, bool, float]:
+    """Apply the per-look alpha when an attempt number is given.
+
+    A one-off `check()` with no attempt keeps `rules.alpha`. Retrains pass
+    `attempt=` so each look spends alpha / max_looks.
+    """
+    if attempt is None and budget is None:
+        return rules, False, float(rules.alpha_fraction())
+    look = 1 if attempt is None else attempt
+    active = budget or AlphaBudget(alpha=rules.alpha, max_looks=rules.max_looks)
+    active.validate()
+    if look < 1:
+        raise ValueError("attempt must be >= 1")
+    exhausted = look > active.max_looks
+    per_look = active.per_look()
+    updated = GateRules(
+        alpha=per_look,
+        min_gain=rules.min_gain,
+        unseen_margin=rules.unseen_margin,
+        family_margin=rules.family_margin,
+        max_looks=active.max_looks,
+    )
+    return updated, exhausted, per_look
 
 
 def check(
@@ -225,15 +292,26 @@ def check(
     never_trained_families: Sequence[str] | None = None,
     current_name: str = "current",
     candidate_name: str = "candidate",
+    attempt: int | None = None,
+    budget: AlphaBudget | None = None,
+    exam_id: str | None = None,
 ) -> Decision:
     """Decide whether a candidate should replace the current model.
 
     `results` is a sequence of per-case records with case id, family, current
     passed, and candidate passed. Mark never-trained cases with split='unseen'
-    or pass their family names in `never_trained_families`.
+    or pass their family names in `never_trained_families`. Optional
+    `candidate_reason` / `candidate_answer` fields are kept for diagnostics
+    and do not change the pass/fail decision.
+
+    Pass `attempt` (1-indexed) on a retrain so the McNemar test uses the
+    per-look alpha budget, default alpha/4 for four looks.
     """
     rules = rules or GateRules()
     rules.validate()
+    rules, budget_exhausted, alpha_used = _rules_for_attempt(
+        rules, attempt=attempt, budget=budget
+    )
     cases = parse_cases(results)
     if not cases:
         raise ResultsError("no cases to gate")
@@ -265,15 +343,37 @@ def check(
             [c.candidate_passed for c in unseen_cases],
         )
 
+    per_family = _family_breakdown(held_cases, unseen=False) + _family_breakdown(
+        unseen_cases, unseen=True
+    )
     label, reasons = decide(
         heldout,
         unseen,
         rules,
         missing_never_trained_families=missing,
         never_trained_requested=bool(requested),
+        per_family=per_family,
+        budget_exhausted=budget_exhausted,
+        attempt=attempt,
     )
-    per_family = _family_breakdown(held_cases, unseen=False) + _family_breakdown(
-        unseen_cases, unseen=True
+    floor_rows = family_floor_failures(per_family, margin=rules.family_margin)
+    controls = control_regressions(
+        cases,
+        never_trained_families=requested or [c.family for c in unseen_cases],
+    )
+    for row in controls:
+        sentence = (
+            f"never-trained control family {row.family} scored "
+            f"{row.candidate_pass}/{row.n} against the current {row.current_pass}/{row.n}, "
+            f"a drop of {row.drop_exact}"
+        )
+        if sentence not in reasons:
+            reasons.append(sentence)
+    failure_summary = summarize_failures(cases)
+    diagnostics = diagnose(
+        cases,
+        never_trained_families=requested or sorted({c.family for c in unseen_cases}),
+        family_margin=rules.family_margin,
     )
     decision = Decision(
         decision=label,  # type: ignore[arg-type]
@@ -287,6 +387,149 @@ def check(
         never_trained_families=requested or sorted({c.family for c in unseen_cases}),
         missing_never_trained_families=missing,
         n_cases=len(cases),
+        family_floor_failures=[row.family for row in floor_rows],
+        control_regressions=[row.to_dict() for row in controls],
+        failure_summary=failure_summary.to_dict(),
+        diagnostics=diagnostics.to_dict(),
+        alpha_used=alpha_used,
+        attempt=attempt,
+        exam_id=exam_id,
     )
     decision.report = render_report(decision)
     return decision
+
+
+@dataclass
+class DualDecision:
+    """Fresh-exam decision reported beside a second-vintage holdout."""
+
+    decision: str
+    reasons: list[str]
+    fresh: Decision
+    vintage: Decision
+    overfit_to_rotation: bool
+    exam_id: str | None = None
+    vintage_id: str | None = None
+    report: str = ""
+
+    def to_dict(self) -> dict:
+        return {
+            "decision": self.decision,
+            "reasons": list(self.reasons),
+            "fresh": self.fresh.to_dict(),
+            "vintage": self.vintage.to_dict(),
+            "overfit_to_rotation": self.overfit_to_rotation,
+            "exam_id": self.exam_id,
+            "vintage_id": self.vintage_id,
+            "report": self.report,
+        }
+
+
+def check_vintages(
+    fresh: Iterable[Mapping | CaseResult],
+    vintage: Iterable[Mapping | CaseResult],
+    *,
+    rules: GateRules | None = None,
+    never_trained_families: Sequence[str] | None = None,
+    current_name: str = "current",
+    candidate_name: str = "candidate",
+    attempt: int | None = None,
+    budget: AlphaBudget | None = None,
+    exam_id: str | None = None,
+    vintage_id: str | None = None,
+    vintage_size: int | None = None,
+) -> DualDecision:
+    """Gate a candidate on a fresh exam and a second-vintage holdout.
+
+    Promotion needs the fresh exam to PROMOTE and the vintage exam not to
+    REJECT. A fresh pass with a vintage fail is treated as overfit to the
+    rotation. Give `vintage_size` to require the old exam to keep a fixed n
+    so the two reports sit on the same footing.
+    """
+    fresh_cases = parse_cases(fresh)
+    vintage_cases = parse_cases(vintage)
+    if vintage_size is not None and len(vintage_cases) != vintage_size:
+        raise ResultsError(
+            f"second-vintage holdout has {len(vintage_cases)} cases, "
+            f"expected fixed size {vintage_size}"
+        )
+    fresh_decision = check(
+        fresh_cases,
+        rules=rules,
+        never_trained_families=never_trained_families,
+        current_name=current_name,
+        candidate_name=candidate_name,
+        attempt=attempt,
+        budget=budget,
+        exam_id=exam_id,
+    )
+    vintage_decision = check(
+        vintage_cases,
+        rules=rules,
+        never_trained_families=never_trained_families,
+        current_name=current_name,
+        candidate_name=candidate_name,
+        attempt=attempt,
+        budget=budget,
+        exam_id=vintage_id,
+    )
+    reasons = [
+        f"fresh exam {exam_id or 'fresh'}: {fresh_decision.decision} "
+        f"({fresh_decision.heldout.candidate_pass}/{fresh_decision.heldout.n} vs "
+        f"{fresh_decision.heldout.current_pass}/{fresh_decision.heldout.n})",
+        f"second-vintage holdout {vintage_id or 'vintage'}: {vintage_decision.decision} "
+        f"({vintage_decision.heldout.candidate_pass}/{vintage_decision.heldout.n} vs "
+        f"{vintage_decision.heldout.current_pass}/{vintage_decision.heldout.n})",
+    ]
+    overfit = (
+        fresh_decision.decision == "PROMOTE" and vintage_decision.decision == "REJECT"
+    )
+    if overfit:
+        label = "REJECT"
+        reasons.append(
+            "fresh exam promoted the candidate but the second-vintage holdout "
+            "rejected it, which is overfit to the rotation"
+        )
+    elif fresh_decision.decision == "REJECT" or vintage_decision.decision == "REJECT":
+        label = "REJECT"
+        reasons.append("at least one holdout rejected the candidate")
+    elif fresh_decision.decision == "PROMOTE" and vintage_decision.decision == "PROMOTE":
+        label = "PROMOTE"
+        reasons.append("fresh exam and second-vintage holdout both promoted the candidate")
+    elif fresh_decision.decision == "PROMOTE":
+        label = "INCONCLUSIVE"
+        reasons.append(
+            "fresh exam promoted the candidate, but the second-vintage holdout "
+            f"was {vintage_decision.decision}, so the update is not promoted"
+        )
+    else:
+        label = "INCONCLUSIVE"
+        reasons.append(
+            f"fresh exam was {fresh_decision.decision} and the second-vintage "
+            f"holdout was {vintage_decision.decision}"
+        )
+    dual = DualDecision(
+        decision=label,
+        reasons=reasons,
+        fresh=fresh_decision,
+        vintage=vintage_decision,
+        overfit_to_rotation=overfit,
+        exam_id=exam_id,
+        vintage_id=vintage_id,
+    )
+    dual.report = render_dual_report(dual)
+    return dual
+
+
+def render_dual_report(dual: DualDecision) -> str:
+    lines = [
+        f"# provegate dual holdout: {dual.decision}",
+        "",
+        "## Combined reasons",
+        "",
+    ]
+    for reason in dual.reasons:
+        lines.append(f"- {reason}")
+    lines.extend(["", "## Fresh exam", "", dual.fresh.report, "## Second-vintage holdout", "", dual.vintage.report])
+    return "\n".join(lines)
+

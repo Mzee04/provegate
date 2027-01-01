@@ -7,7 +7,8 @@ import json
 import sys
 from pathlib import Path
 
-from .gate import check
+from .budget import AlphaBudget
+from .gate import check, check_vintages
 from .io import ResultsError, load_results
 from .types import GateRules
 
@@ -36,6 +37,13 @@ def build_parser() -> argparse.ArgumentParser:
     check_p.add_argument("--alpha", type=float, default=0.05)
     check_p.add_argument("--min-gain", type=float, default=0.03)
     check_p.add_argument("--unseen-margin", type=float, default=0.05)
+    check_p.add_argument("--family-margin", type=float, default=0.25)
+    check_p.add_argument("--attempt", type=int, default=None, help="1-indexed retrain look; spends alpha/max-looks")
+    check_p.add_argument("--max-looks", type=int, default=4)
+    check_p.add_argument("--exam-id", default=None)
+    check_p.add_argument("--vintage", default=None, help="second-vintage holdout results file")
+    check_p.add_argument("--vintage-id", default=None)
+    check_p.add_argument("--vintage-size", type=int, default=None)
     check_p.add_argument("--current-name", default=None)
     check_p.add_argument("--candidate-name", default=None)
     check_p.add_argument("--json", action="store_true", help="print the structured decision as JSON")
@@ -51,17 +59,44 @@ def main(argv: list[str] | None = None) -> int:
     try:
         bundle = load_results(args.results)
         families = _split_families(args.never_trained) or bundle.never_trained_families
-        decision = check(
-            bundle.cases,
-            rules=GateRules(
-                alpha=args.alpha,
-                min_gain=args.min_gain,
-                unseen_margin=args.unseen_margin,
-            ),
-            never_trained_families=families or None,
-            current_name=args.current_name or bundle.current_name,
-            candidate_name=args.candidate_name or bundle.candidate_name,
+        rules = GateRules(
+            alpha=args.alpha,
+            min_gain=args.min_gain,
+            unseen_margin=args.unseen_margin,
+            family_margin=args.family_margin,
+            max_looks=args.max_looks,
         )
+        budget = None
+        if args.attempt is not None:
+            budget = AlphaBudget(alpha=args.alpha, max_looks=args.max_looks)
+        current_name = args.current_name or bundle.current_name
+        candidate_name = args.candidate_name or bundle.candidate_name
+        if args.vintage:
+            vintage = load_results(args.vintage)
+            decision = check_vintages(
+                bundle.cases,
+                vintage.cases,
+                rules=rules,
+                never_trained_families=families or None,
+                current_name=current_name,
+                candidate_name=candidate_name,
+                attempt=args.attempt,
+                budget=budget,
+                exam_id=args.exam_id,
+                vintage_id=args.vintage_id,
+                vintage_size=args.vintage_size,
+            )
+        else:
+            decision = check(
+                bundle.cases,
+                rules=rules,
+                never_trained_families=families or None,
+                current_name=current_name,
+                candidate_name=candidate_name,
+                attempt=args.attempt,
+                budget=budget,
+                exam_id=args.exam_id,
+            )
     except (ResultsError, ValueError, OSError) as exc:
         print(f"provegate: {exc}", file=sys.stderr)
         return 3

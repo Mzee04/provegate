@@ -43,6 +43,10 @@ class CaseResult:
     current_passed: bool
     candidate_passed: bool
     split: str | None = None
+    current_reason: str | None = None
+    candidate_reason: str | None = None
+    current_answer: str | None = None
+    candidate_answer: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         d = {
@@ -53,6 +57,14 @@ class CaseResult:
         }
         if self.split is not None:
             d["split"] = self.split
+        if self.current_reason is not None:
+            d["current_reason"] = self.current_reason
+        if self.candidate_reason is not None:
+            d["candidate_reason"] = self.candidate_reason
+        if self.current_answer is not None:
+            d["current_answer"] = self.current_answer
+        if self.candidate_answer is not None:
+            d["candidate_answer"] = self.candidate_answer
         return d
 
 
@@ -63,6 +75,8 @@ class GateRules:
     alpha: float = 0.05
     min_gain: float = 0.03
     unseen_margin: float = 0.05
+    family_margin: float = 0.25
+    max_looks: int = 4
 
     def alpha_fraction(self) -> Fraction:
         return as_fraction(self.alpha)
@@ -73,6 +87,9 @@ class GateRules:
     def unseen_margin_fraction(self) -> Fraction:
         return as_fraction(self.unseen_margin)
 
+    def family_margin_fraction(self) -> Fraction:
+        return as_fraction(self.family_margin)
+
     def validate(self) -> None:
         if not (0 < self.alpha < 1):
             raise ValueError("alpha must be in (0, 1)")
@@ -80,6 +97,10 @@ class GateRules:
             raise ValueError("min_gain must be >= 0")
         if self.unseen_margin < 0:
             raise ValueError("unseen_margin must be >= 0")
+        if self.family_margin < 0:
+            raise ValueError("family_margin must be >= 0")
+        if self.max_looks < 1:
+            raise ValueError("max_looks must be >= 1")
 
 
 @dataclass(frozen=True)
@@ -146,6 +167,13 @@ class Decision:
     missing_never_trained_families: list[str] = field(default_factory=list)
     n_cases: int = 0
     report: str = ""
+    family_floor_failures: list[str] = field(default_factory=list)
+    control_regressions: list[dict[str, Any]] = field(default_factory=list)
+    failure_summary: dict[str, Any] | None = None
+    diagnostics: dict[str, Any] | None = None
+    alpha_used: float | None = None
+    attempt: int | None = None
+    exam_id: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -160,5 +188,12 @@ class Decision:
             "never_trained_families": list(self.never_trained_families),
             "missing_never_trained_families": list(self.missing_never_trained_families),
             "n_cases": self.n_cases,
+            "family_floor_failures": list(self.family_floor_failures),
+            "control_regressions": list(self.control_regressions),
+            "failure_summary": self.failure_summary,
+            "diagnostics": self.diagnostics,
+            "alpha_used": self.alpha_used,
+            "attempt": self.attempt,
+            "exam_id": self.exam_id,
             "report": self.report,
         }
