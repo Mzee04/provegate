@@ -25,8 +25,10 @@ On the held-out questions the candidate won 12 disagreements and lost 44. McNema
 
 ## Install
 
+`provegate` is not on PyPI yet. Until the first release, install from git:
+
 ```bash
-pip install provegate
+pip install git+https://github.com/Mzee04/provegate.git
 ```
 
 Python 3.10+. No runtime dependencies. The library makes no network calls.
@@ -59,7 +61,7 @@ Accepted field names:
 - errored flags: `current_errored`, `candidate_errored`
 - optional split: `split` = `heldout` or `unseen`
 
-`errored` means the API or the model never produced a score. That case is left out of win/loss counts. A fail with a never-ran reason such as `timeout`, `sql_error`, or `model_error` is treated as `errored`.
+`errored` means the infrastructure or the provider never returned a score: the call never came back, a rate limit hit, or the provider returned 5xx. That case is left out of win/loss counts. A candidate-model failure such as `sql_error`, `timeout`, `no_sql`, or `unsafe` stays a scored loss. Mark infrastructure failures with `candidate_errored`, `candidate_outcome=errored`, or a reason such as `api_error`, `model_error`, `rate_limit`, or `provider_error`.
 
 ## API
 
@@ -84,12 +86,12 @@ Defaults match Molt's live gate: `alpha=0.05`, `min_gain=0.03`, `unseen_margin=0
 
 Two extra defaults sit beside those Molt values:
 
-- `unseen_noise_cases=3`. The same Molt model scored 42/45 and later 45/45 on the never-trained families, a 3-case swing. A 5/100 limit on 45 cases is only 2.25 cases, tighter than that observed noise. The never-trained check therefore rejects only when the drop is past `max(unseen_margin, unseen_noise_cases / n)`. On 45 cases that limit is 3/45, so 3/45 stays inside noise and 5/45 still rejects. On a large never-trained set the 5/100 policy is the tighter of the two.
+- `unseen_noise_cases=3`. The never-trained reject rule is one limit: a drop past `max(unseen_margin, unseen_noise_cases / n)`. `unseen_margin=0.05` is the 5-point policy floor. On a large never-trained set that floor is the tighter number. On Molt's 45 never-trained questions, 5/100 is only 2.25 cases, while the same model already swung 3 cases (42/45 then 45/45). The operative limit on 45 questions is therefore 3/45, not 5/100. A drop of 3/45 is allowed; 4/45 or Molt's 5/45 rejects.
 - `min_family_size=5`. A family with fewer than five scored cases cannot veto on its own. One question in its own family is not enough evidence for a family-floor reject.
 - `max_error_rate=0.05`. If more than 5/100 cases error, the gate returns `INCONCLUSIVE` and does not promote or reject.
 
 - **PROMOTE** only if the held-out gain is at least `min_gain`, McNemar p is under `alpha`, the candidate won more disagreements than it lost, never-trained families did not drop past the noise-aware limit, no family of at least `min_family_size` dropped by more than `family_margin`, and the errored share is within `max_error_rate`.
-- **REJECT** if McNemar is significant and the candidate lost more disagreements, if never-trained families dropped past the limit, or if any family large enough to veto dropped past the per-family floor.
+- **REJECT** if McNemar is significant and the candidate lost more disagreements, if never-trained families dropped past `max(unseen_margin, unseen_noise_cases / n)`, or if any family large enough to veto dropped past the per-family floor.
 - **INCONCLUSIVE** if the candidate is not proven better and not proven worse, or if too many cases errored. Ties, zero disagreements, tiny samples, and all-pass exams land here unless a reject rule already failed.
 
 A one-off `check()` still uses `alpha=0.05`. On a retrain, pass `attempt=` so each look spends a fixed share of that alpha: default `0.05 / 4 = 0.0125` for four looks. A fifth look cannot promote. That budget is why a later candidate cannot keep rolling the same exam at p < 0.05 until luck lands.
@@ -202,7 +204,7 @@ After a promotion, feed live pass/fail into `RollbackMonitor`. If the failure ra
 - The gate needs paired outcomes. A pass, a fail, or an error. It does not score free-text quality, latency, or cost.
 - McNemar uses only disagreements. If the two versions almost never disagree, the result is inconclusive even on a large exam.
 - A small held-out set often cannot prove a 3-point gain. Inconclusive means keep the current model.
-- The never-trained check is a drop limit on the pooled never-trained pass rate, widened when a 3-case swing would otherwise look like a regression. The per-family floor is a separate drop limit on each family large enough to veto, including never-trained control families.
+- The never-trained check uses one drop limit: `max(5/100, 3/n)`. On 45 questions that limit is 3/45. The per-family floor is a separate drop limit on each family large enough to veto, including never-trained control families.
 - A one-off gate uses alpha 0.05. Retrains should pass `attempt=` so the exam's alpha is spent across looks. The library does not rotate the exam for you; `check_vintages` reports a fresh set beside a second-vintage holdout.
 - Wilson intervals describe the exam sample. They are not a guarantee about live traffic.
 - SPRT assumes independent live trials and a stable failure rate. It is a monitor, not a second exam. Restarts spend alpha so a long watch does not keep buying fresh false-alarm chances.

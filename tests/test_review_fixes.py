@@ -20,11 +20,75 @@ def _promote_rows():
     return rows
 
 
+def _loss_rows(reason):
+    rows = []
+    for i in range(70):
+        rows.append(case(f"p{i}", "held", True, True, split="heldout"))
+    for i in range(12):
+        rows.append({
+            **case(f"f{i}", "held", True, False, split="heldout"),
+            "candidate_reason": reason,
+        })
+    for i in range(20):
+        rows.append(case(f"u{i}", "never", True, True, split="unseen"))
+    return rows
+
+
+def test_model_side_failures_stay_scored_losses():
+    for reason in ("sql_error", "timeout", "no_sql", "unsafe"):
+        decision = check(_loss_rows(reason))
+        assert decision.n_errored == 0
+        assert decision.heldout.losses == 12
+        assert decision.heldout.n == 82
+        assert decision.decision == "REJECT"
+
+
+def test_sql_error_cannot_dodge_a_wrong_result_reject():
+    sql = check(_loss_rows("sql_error"))
+    wrong = check(_loss_rows("wrong_result"))
+    assert sql.decision == wrong.decision == "REJECT"
+    assert sql.heldout.losses == wrong.heldout.losses == 12
+    assert sql.n_errored == wrong.n_errored == 0
+
+
+def test_infrastructure_failures_are_errored():
+    rows = _promote_rows()
+    rows.append({
+        **case("api", "held", True, False, split="heldout"),
+        "candidate_reason": "rate_limit",
+    })
+    decision = check(rows)
+    assert decision.n_errored == 1
+    assert decision.heldout.losses == 0
+    assert decision.decision == "PROMOTE"
+
+
+def test_family_floor_helper_defaults_to_min_family_size_five():
+    from provegate.diagnose import family_floor_failures
+    from provegate.types import FamilyStats
+
+    tiny = FamilyStats(
+        family="tiny",
+        split="heldout",
+        n=1,
+        current_pass=1,
+        candidate_pass=0,
+        wins=0,
+        losses=1,
+        current_rate=1.0,
+        candidate_rate=0.0,
+        delta=-1.0,
+        delta_exact="-1/1",
+    )
+    assert family_floor_failures([tiny], margin=0.20) == []
+    assert family_floor_failures([tiny], margin=0.20, min_family_size=1) == [tiny]
+
+
 def test_errored_cases_are_not_counted_as_losses():
     rows = _promote_rows()
     rows.append({
         **case("err", "held", True, False, split="heldout"),
-        "candidate_reason": "timeout",
+        "candidate_reason": "api_error",
     })
     decision = check(rows)
     assert decision.n_errored == 1
