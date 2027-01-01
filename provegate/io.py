@@ -19,6 +19,10 @@ _CURRENT_KEYS = ("current_passed", "current", "incumbent_passed", "incumbent")
 _CANDIDATE_KEYS = ("candidate_passed", "candidate")
 _SPLIT_KEYS = ("split",)
 _UNSEEN_KEYS = ("unseen", "never_trained")
+_CURRENT_REASON_KEYS = ("current_reason", "incumbent_reason", "current_fail_reason")
+_CANDIDATE_REASON_KEYS = ("candidate_reason", "reason", "fail_reason", "failure_reason")
+_CURRENT_ANSWER_KEYS = ("current_answer", "incumbent_answer", "current_sql", "incumbent_sql")
+_CANDIDATE_ANSWER_KEYS = ("candidate_answer", "answer", "candidate_sql", "sql")
 
 
 class ResultsError(ValueError):
@@ -71,6 +75,14 @@ def _parse_split(record: Mapping[str, Any]) -> str | None:
     return "unseen" if parse_bool(flag, field="unseen") else "heldout"
 
 
+def _optional_text(record: Mapping[str, Any], keys: Sequence[str]) -> str | None:
+    raw = _first(record, keys)
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    return text or None
+
+
 def parse_case(record: Mapping[str, Any] | CaseResult, *, index: int | None = None) -> CaseResult:
     if isinstance(record, CaseResult):
         return record
@@ -92,12 +104,25 @@ def parse_case(record: Mapping[str, Any] | CaseResult, *, index: int | None = No
         raise ResultsError(f"missing current pass/fail{where}")
     if candidate is None:
         raise ResultsError(f"missing candidate pass/fail{where}")
+    current_passed = parse_bool(current, field=f"current_passed{where}")
+    candidate_passed = parse_bool(candidate, field=f"candidate_passed{where}")
+    current_reason = _optional_text(record, _CURRENT_REASON_KEYS)
+    candidate_reason = _optional_text(record, _CANDIDATE_REASON_KEYS)
+    # A lone `reason` field is the candidate verdict in Molt traces. Do not
+    # treat it as the current model's reason as well.
+    if current_reason is None and "reason" in record and "candidate_reason" not in record:
+        if not candidate_passed and current_passed:
+            candidate_reason = candidate_reason or _optional_text(record, ("reason",))
     return CaseResult(
         case_id=str(case_id),
         family=str(family),
-        current_passed=parse_bool(current, field=f"current_passed{where}"),
-        candidate_passed=parse_bool(candidate, field=f"candidate_passed{where}"),
+        current_passed=current_passed,
+        candidate_passed=candidate_passed,
         split=_parse_split(record),
+        current_reason=current_reason,
+        candidate_reason=candidate_reason,
+        current_answer=_optional_text(record, _CURRENT_ANSWER_KEYS),
+        candidate_answer=_optional_text(record, _CANDIDATE_ANSWER_KEYS),
     )
 
 

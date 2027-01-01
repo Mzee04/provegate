@@ -73,6 +73,51 @@ def render_report(decision: Decision) -> str:
         ])
     if decision.per_family:
         lines.extend(_family_table(decision.per_family))
+    if decision.family_floor_failures:
+        failed = ", ".join(decision.family_floor_failures)
+        lines.extend([
+            "## Per-family floor",
+            "",
+            f"- Families past the drop limit: {failed}",
+            "",
+        ])
+    if decision.control_regressions:
+        lines.extend([
+            "## Never-trained control regressions",
+            "",
+        ])
+        for row in decision.control_regressions:
+            lines.append(
+                f"- {row['family']}: {row['candidate_pass']}/{row['n']} vs "
+                f"{row['current_pass']}/{row['n']} (drop {row['drop_exact']})"
+            )
+        lines.append("")
+    summary = decision.failure_summary
+    if summary:
+        lines.extend([
+            "## Failure reasons",
+            "",
+            f"- Candidate never ran: {summary['candidate_never_ran']}",
+            f"- Candidate wrong rows: {summary['candidate_wrong_rows']}",
+            f"- Candidate unknown: {summary['candidate_unknown']}",
+            f"- Current never ran: {summary['current_never_ran']}",
+            f"- Current wrong rows: {summary['current_wrong_rows']}",
+            f"- Current unknown: {summary['current_unknown']}",
+            "",
+        ])
+    diagnostics = decision.diagnostics or {}
+    collapsed = diagnostics.get("collapsed_families") or []
+    inverted = diagnostics.get("inverted_policies") or []
+    if collapsed or inverted:
+        lines.extend(["## Collapse diagnostics", ""])
+        if collapsed:
+            lines.append(f"- Collapsed families: {', '.join(collapsed)}")
+        if inverted:
+            lines.append(f"- Same-wrong-answer / inverted policy: {', '.join(inverted)}")
+        for note in diagnostics.get("notes") or []:
+            if "collapsed" in note or "wrong answer" in note or "never-trained" in note:
+                lines.append(f"- {note}")
+        lines.append("")
     rules = decision.rules
     lines.extend([
         "## Rules",
@@ -80,6 +125,14 @@ def render_report(decision: Decision) -> str:
         f"- McNemar alpha: {threshold_str(rules.alpha_fraction())}",
         f"- Minimum held-out gain: {threshold_str(rules.min_gain_fraction())}",
         f"- Never-trained drop limit: {threshold_str(rules.unseen_margin_fraction())}",
-        "",
+        f"- Per-family drop limit: {threshold_str(rules.family_margin_fraction())}",
+        f"- Alpha looks: {rules.max_looks}",
     ])
+    if decision.attempt is not None:
+        lines.append(f"- Attempt: {decision.attempt}")
+    if decision.alpha_used is not None:
+        lines.append(f"- Alpha used: {decision.alpha_used!r}")
+    if decision.exam_id:
+        lines.append(f"- Exam id: {decision.exam_id}")
+    lines.append("")
     return "\n".join(lines)

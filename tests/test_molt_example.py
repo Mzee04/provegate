@@ -48,3 +48,11 @@ def test_molt_real_gate_rejects():
     assert families["top3_customer_share"].candidate_pass == 7
     assert families["busiest_weekday"].candidate_pass == 0
     assert families["distinct_products"].candidate_pass == 40
+    assert "category_mom" in decision.family_floor_failures
+    assert "mom_growth" in decision.family_floor_failures
+    assert "busiest_weekday" in decision.family_floor_failures
+    controls = {row["family"] for row in decision.control_regressions}
+    assert "busiest_weekday" in controls
+    assert decision.diagnostics is not None
+    assert "category_mom" in decision.diagnostics["collapsed_families"]
+    assert "mom_growth" in decision.diagnostics["collapsed_families"]
