@@ -1,4 +1,5 @@
 import json
+from fractions import Fraction
 from pathlib import Path
 
 import pytest
@@ -75,9 +76,10 @@ def test_one_row_check_keeps_only_surviving_fixes():
     rows, checks = filter_training_pairs([
         {"pair_id": "keep", "original_passed": True, "perturbed_passed": True, "sql": "select 1"},
         {"pair_id": "drop", "original_passed": True, "perturbed_passed": False, "sql": "select 2"},
+        {"pair_id": "csv", "original_passed": "true", "perturbed_passed": "false", "sql": "select 3"},
     ])
     assert [r["pair_id"] for r in rows] == ["keep"]
-    assert [c.keep for c in checks] == [True, False]
+    assert [c.keep for c in checks] == [True, False, False]
 
 
 def test_replay_mix_is_about_half_passes_and_half_fixes():
@@ -117,6 +119,10 @@ def test_attempt_uses_spent_alpha_and_exhausted_budget_cannot_promote():
     spent = check(rows, attempt=5)
     assert spent.decision != "PROMOTE"
     assert any("alpha budget" in r for r in spent.reasons)
+
+    thirds = check(rows, attempt=1, budget=AlphaBudget(alpha=0.05, max_looks=3))
+    assert thirds.rules.alpha_fraction() == Fraction(1, 60)
+    assert thirds.decision == "PROMOTE"
 
 
 def test_family_floor_blocks_collapsed_family_despite_overall_mcnemar():
@@ -218,6 +224,10 @@ def test_registry_links_rejected_candidate_to_training_rows(tmp_path):
     )
     assert row.decision == "REJECT"
     assert registry.seen_training_set(["m3", "m1", "m2"]) is row
+    comma = CandidateRegistry()
+    comma.record(decision, candidate_id="comma", training_row_ids=["a,b", "c"])
+    assert comma.seen_training_set(["a", "b,c"]) is None
+    assert comma.seen_training_set(["c", "a,b"]) is not None
     path = tmp_path / "registry.json"
     registry.save(path)
     loaded = CandidateRegistry.load(path)
@@ -259,6 +269,20 @@ def test_dual_holdout_rejects_overfit_to_rotation():
 def test_dual_holdout_requires_fixed_vintage_size():
     with pytest.raises(Exception, match="fixed size"):
         check_vintages(_split_promote("f"), _split_promote("v"), vintage_size=10)
+
+
+def test_dual_holdout_promotes_when_vintage_is_inconclusive():
+    vintage = []
+    vintage.append(case("vw0", "held", False, True, split="heldout"))
+    for i in range(60):
+        vintage.append(case(f"vp{i}", "held", True, True, split="heldout"))
+    for i in range(20):
+        vintage.append(case(f"vu{i}", "never", True, True, split="unseen"))
+    dual = check_vintages(_split_promote("f"), vintage)
+    assert dual.fresh.decision == "PROMOTE"
+    assert dual.vintage.decision == "INCONCLUSIVE"
+    assert dual.decision == "PROMOTE"
+    assert dual.overfit_to_rotation is False
 
 
 def test_cli_family_margin_and_json_include_diagnostics(tmp_path, capsys):

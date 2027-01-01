@@ -23,7 +23,9 @@ def _now() -> str:
 def training_fingerprint(row_ids: Iterable[str]) -> str:
     """Stable fingerprint of a training batch from its row ids."""
     ids = sorted({str(x) for x in row_ids})
-    return ",".join(ids)
+    if not ids:
+        return ""
+    return json.dumps(ids, separators=(",", ":"), ensure_ascii=True)
 
 
 @dataclass
@@ -56,8 +58,7 @@ class RegistryRow:
         payload.setdefault("reasons", [])
         payload.setdefault("per_family", [])
         payload.setdefault("extra", {})
-        if not payload.get("training_fingerprint"):
-            payload["training_fingerprint"] = training_fingerprint(payload["training_row_ids"])
+        payload["training_fingerprint"] = training_fingerprint(payload["training_row_ids"])
         return cls(**payload)
 
 
@@ -111,7 +112,8 @@ class CandidateRegistry:
         if not fingerprint:
             return None
         for row in self.rejected():
-            if row.training_fingerprint == fingerprint:
+            stored = training_fingerprint(row.training_row_ids) or row.training_fingerprint
+            if stored == fingerprint:
                 return row
         return None
 

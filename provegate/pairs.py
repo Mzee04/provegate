@@ -11,6 +11,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Iterable, Mapping, Sequence
 
+from .io import ResultsError, parse_bool
+
 
 def _norm_cell(value: Any) -> Any:
     if isinstance(value, float):
@@ -61,15 +63,23 @@ class OneRowCheck:
         }
 
 
+def _as_passed(value: Any, *, field: str) -> bool:
+    if isinstance(value, bool):
+        return value
+    return parse_bool(value, field=field)
+
+
 def keep_training_pair(*, original_passed: bool, perturbed_passed: bool) -> bool:
     """Keep a pair only when the fix passed on the original data and after one row changed."""
-    return bool(original_passed) and bool(perturbed_passed)
+    return _as_passed(original_passed, field="original_passed") and _as_passed(
+        perturbed_passed, field="perturbed_passed"
+    )
 
 
 def one_row_check(
     *,
-    original_passed: bool | None = None,
-    perturbed_passed: bool | None = None,
+    original_passed: Any = None,
+    perturbed_passed: Any = None,
     original_rows: Sequence[Sequence[Any]] | None = None,
     original_gold: Sequence[Sequence[Any]] | None = None,
     perturbed_rows: Sequence[Sequence[Any]] | None = None,
@@ -85,14 +95,14 @@ def one_row_check(
     if original_rows is not None and original_gold is not None:
         original_ok = rows_equal(original_rows, original_gold, ordered=ordered)
     elif original_passed is not None:
-        original_ok = bool(original_passed)
+        original_ok = _as_passed(original_passed, field="original_passed")
     else:
         raise ValueError("one_row_check needs original_passed or original rows and gold")
 
     if perturbed_rows is not None and perturbed_gold is not None:
         perturbed_ok = rows_equal(perturbed_rows, perturbed_gold, ordered=ordered)
     elif perturbed_passed is not None:
-        perturbed_ok = bool(perturbed_passed)
+        perturbed_ok = _as_passed(perturbed_passed, field="perturbed_passed")
     else:
         raise ValueError("one_row_check needs perturbed_passed or perturbed rows and gold")
 
@@ -128,9 +138,13 @@ def filter_training_pairs(
     checks: list[OneRowCheck] = []
     for i, pair in enumerate(pairs):
         pair_id = pair.get(id_key) or pair.get("id") or pair.get("case_id") or str(i)
+        if original_key not in pair or perturbed_key not in pair:
+            raise ResultsError(
+                f"training pair {pair_id!r} needs {original_key} and {perturbed_key}"
+            )
         check = one_row_check(
-            original_passed=bool(pair.get(original_key)),
-            perturbed_passed=bool(pair.get(perturbed_key)),
+            original_passed=pair.get(original_key),
+            perturbed_passed=pair.get(perturbed_key),
             pair_id=str(pair_id),
         )
         checks.append(check)
