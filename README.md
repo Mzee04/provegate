@@ -25,10 +25,8 @@ On the held-out questions the candidate won 12 disagreements and lost 44. McNema
 
 ## Install
 
-`provegate` is not on PyPI yet. Until the first release, install from git:
-
 ```bash
-pip install git+https://github.com/Mzee04/provegate.git
+pip install provegate
 ```
 
 Python 3.10+. No runtime dependencies. The library makes no network calls.
