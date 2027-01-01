@@ -274,7 +274,7 @@ def _rules_for_attempt(
     if look < 1:
         raise ValueError("attempt must be >= 1")
     exhausted = look > active.max_looks
-    per_look = active.per_look()
+    per_look = active.per_look_fraction()
     updated = GateRules(
         alpha=per_look,
         min_gain=rules.min_gain,
@@ -282,7 +282,7 @@ def _rules_for_attempt(
         family_margin=rules.family_margin,
         max_looks=active.max_looks,
     )
-    return updated, exhausted, per_look
+    return updated, exhausted, float(per_look)
 
 
 def check(
@@ -442,8 +442,9 @@ def check_vintages(
     """Gate a candidate on a fresh exam and a second-vintage holdout.
 
     Promotion needs the fresh exam to PROMOTE and the vintage exam not to
-    REJECT. A fresh pass with a vintage fail is treated as overfit to the
-    rotation. Give `vintage_size` to require the old exam to keep a fixed n
+    REJECT. A fresh pass with a vintage REJECT is treated as overfit to the
+    rotation. A vintage INCONCLUSIVE does not by itself block a fresh
+    PROMOTE. Give `vintage_size` to require the old exam to keep a fixed n
     so the two reports sit on the same footing.
     """
     fresh_cases = parse_cases(fresh)
@@ -493,14 +494,11 @@ def check_vintages(
     elif fresh_decision.decision == "REJECT" or vintage_decision.decision == "REJECT":
         label = "REJECT"
         reasons.append("at least one holdout rejected the candidate")
-    elif fresh_decision.decision == "PROMOTE" and vintage_decision.decision == "PROMOTE":
+    elif fresh_decision.decision == "PROMOTE" and vintage_decision.decision != "REJECT":
         label = "PROMOTE"
-        reasons.append("fresh exam and second-vintage holdout both promoted the candidate")
-    elif fresh_decision.decision == "PROMOTE":
-        label = "INCONCLUSIVE"
         reasons.append(
-            "fresh exam promoted the candidate, but the second-vintage holdout "
-            f"was {vintage_decision.decision}, so the update is not promoted"
+            "fresh exam promoted the candidate and the second-vintage holdout "
+            f"did not reject it ({vintage_decision.decision})"
         )
     else:
         label = "INCONCLUSIVE"

@@ -19,6 +19,14 @@ def threshold_str(value: Fraction) -> str:
     return f"{value.numerator}/{value.denominator}"
 
 
+def _rules_dict(rules: GateRules) -> dict[str, Any]:
+    payload = asdict(rules)
+    for key, value in list(payload.items()):
+        if isinstance(value, Fraction):
+            payload[key] = float(value)
+    return payload
+
+
 def as_fraction(value: float | int | str | Fraction) -> Fraction:
     """Convert a rule threshold to an exact fraction.
 
@@ -72,7 +80,7 @@ class CaseResult:
 class GateRules:
     """Promotion rules. Defaults match Molt's live gate."""
 
-    alpha: float = 0.05
+    alpha: float | Fraction = 0.05
     min_gain: float = 0.03
     unseen_margin: float = 0.05
     family_margin: float = 0.25
@@ -91,7 +99,8 @@ class GateRules:
         return as_fraction(self.family_margin)
 
     def validate(self) -> None:
-        if not (0 < self.alpha < 1):
+        alpha = self.alpha_fraction()
+        if not (0 < alpha < 1):
             raise ValueError("alpha must be in (0, 1)")
         if self.min_gain < 0:
             raise ValueError("min_gain must be >= 0")
@@ -182,7 +191,7 @@ class Decision:
             "heldout": self.heldout.to_dict(),
             "unseen": None if self.unseen is None else self.unseen.to_dict(),
             "per_family": [row.to_dict() for row in self.per_family],
-            "rules": asdict(self.rules),
+            "rules": _rules_dict(self.rules),
             "current_name": self.current_name,
             "candidate_name": self.candidate_name,
             "never_trained_families": list(self.never_trained_families),

@@ -19,7 +19,7 @@ from .rollback import RollbackMonitor
 from .stats import SPRT, binom_two_sided, mcnemar_exact, mcnemar_exact_fraction, wilson
 from .types import CaseResult, Decision, FamilyStats, GateRules, PairedStats
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 
 __all__ = [
     "AlphaBudget",
